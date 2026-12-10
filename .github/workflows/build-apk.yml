@@ -19,8 +19,8 @@ jobs:
         run: |
           set -e
           # index.html was pushed in ~900KB chunks (API size limit)
-          cat www/index.html.part-* > www/index.html
-          rm www/index.html.part-*
+          cat www/index.html.part* > www/index.html
+          rm www/index.html.part*
           # split base64 files (logo-real.png) back together
           for prefix in $(find www -name '*.b64.part*' | sed 's/\.part[0-9]*$//' | sort -u); do
             cat "${prefix}".part* > "$prefix"
