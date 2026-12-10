@@ -1,0 +1,113 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reassemble www files
+        run: |
+          set -e
+          # index.html was pushed in ~900KB chunks (API size limit)
+          cat www/index.html.part-* > www/index.html
+          rm www/index.html.part-*
+          # split base64 files (logo-real.png) back together
+          for prefix in $(find www -name '*.b64.part*' | sed 's/\.part[0-9]*$//' | sort -u); do
+            cat "${prefix}".part* > "$prefix"
+            rm "${prefix}".part*
+          done
+          # binaries were pushed as base64 text; restore them
+          find www -name '*.b64' -print0 | while IFS= read -r -d '' f; do
+            base64 -d "$f" > "${f%.b64}"
+            rm "$f"
+          done
+          ls -la www/index.html
+          test -s www/index.html
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Sync web assets
+        run: npx cap sync android
+
+      - name: Apply custom app icon (coxinha)
+        run: |
+          set -e
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp "www/android-icons/mipmap-$d/ic_launcher.png" "android/app/src/main/res/mipmap-$d/ic_launcher.png"
+            cp "www/android-icons/mipmap-$d/ic_launcher_round.png" "android/app/src/main/res/mipmap-$d/ic_launcher_round.png"
+            cp "www/android-icons/mipmap-$d/ic_launcher_foreground.png" "android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png"
+          done
+          ls -la android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
+      - name: Build debug APK
+        run: cd android && ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: delicia-coxis-app
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK as base64 chunks (retrieval via API)
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          ls -la "$APK"
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$APK")
+          mkdir -p releases
+          base64 -w0 "$APK" > releases/app-debug.apk.b64
+          split -b 900000 -d releases/app-debug.apk.b64 releases/app-debug.apk.b64.part
+          rm releases/app-debug.apk.b64
+          cat > releases/build-info.json <<EOF
+          {
+            "source_commit": "${{ github.sha }}",
+            "run_id": "${{ github.run_id }}",
+            "run_number": ${{ github.run_number }},
+            "apk_sha256": "$SHA",
+            "apk_size": $SIZE,
+            "package": "com.deliciacoxis.app",
+            "versionName": "1.0",
+            "versionCode": 1,
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add releases
+          git commit -m "APK build #${{ github.run_number }} (run ${{ github.run_id }})"
+          git push origin HEAD:main
