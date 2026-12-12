@@ -1652,7 +1652,7 @@ Deno.serve(async (req) => {
     const de = String(e.from ?? "").replace(/\D/g, "");
     const textoEcho = e.type === "text" ? String(e.text?.body ?? "") : "";
     const comando = textoEcho ? comandoDoEcho(textoEcho) : null;
-    if (!echoId || !comando) continue;
+    if (!echoId) continue;
     // Remetente tem que ser o numero da loja (com ou sem o 9).
     if (!de.endsWith(STORE_NUMBER.slice(-8))) continue;
     const pnid = String(item.metadata?.phone_number_id ?? "");
@@ -1660,6 +1660,23 @@ Deno.serve(async (req) => {
     // Comando velho (sync/retry antigo) nao executa.
     const tsEcho = Number(e.timestamp ?? 0);
     if (tsEcho && Date.now() / 1000 - tsEcho > 60 * 60) continue;
+    if (!comando) {
+      // Dono respondendo manualmente um cliente: a IA fica em silencio
+      // naquela conversa por 2 horas pra nao atrapalhar (regra dele).
+      const para = String(e.to ?? "").replace(/\D/g, "");
+      if (para && para !== OWNER_NUMBER &&
+        !para.endsWith(STORE_NUMBER.slice(-8))) {
+        await supabase.from("whatsapp_eventos").insert({
+          message_id: echoId,
+          telefone: para,
+          tipo_mensagem: "smb_echo",
+          texto: null,
+          payload: { field: "smb_message_echoes" },
+          erro: "dono_assumiu",
+        });
+      }
+      continue;
+    }
 
     const { error: echoInsertError } = await supabase.from("whatsapp_eventos")
       .insert({
@@ -1829,6 +1846,22 @@ Deno.serve(async (req) => {
         await skip("cliente_lanchonete_dono");
         continue;
       }
+      // Dono assumiu essa conversa manualmente (ultimas 2h): silencio.
+      {
+        const desde = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        const { data: assumiu } = await supabase
+          .from("whatsapp_eventos")
+          .select("id")
+          .eq("telefone", phone)
+          .eq("erro", "dono_assumiu")
+          .gte("recebido_em", desde)
+          .limit(1)
+          .maybeSingle();
+        if (assumiu) {
+          await skip("dono_atendendo");
+          continue;
+        }
+      }
       // Teto anti-irritacao / anti-loop.
       if (await repliesLastHour(phone) >= MAX_REPLIES_PER_HOUR) {
         await skip("teto_respostas");
@@ -1946,8 +1979,11 @@ Deno.serve(async (req) => {
       // Assunto da loja que ela nao sabe: silencio pro cliente, aviso pro dono.
       if (reply.includes("[CHAMAR_DONO]")) {
         if (!await alertedRecently(phone)) {
+          const contextoTxt = historico.slice(-4)
+            .map((h) => `${h.role === "model" ? "IA" : "Cliente"}: ${h.text}`)
+            .join("\n");
           await alertOwner(
-            `🔔 Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) escreveu: "${text}". A atendente não soube responder. Responde ele no WhatsApp da loja.`,
+            `🔔 Delícia Coxi's — dúvida aguardando sua orientação.\nCliente: ${nomeCliente || "cliente"} (${phone})\nPergunta: "${text}"${contextoTxt ? `\nContexto:\n${contextoTxt}` : ""}\nA atendente não soube responder e ficou em silêncio. Responde ele no WhatsApp da loja.`,
           );
         }
         await supabase.from("whatsapp_eventos")
