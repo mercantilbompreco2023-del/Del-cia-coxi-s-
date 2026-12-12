@@ -1,0 +1,1 @@
+{"capacitor":{"android":{"src":"android"}},"description":"Robozinho Delicia Coxi's: escuta 'Ola, Delicia!' em segundo plano (foreground service) e responde falando","license":"ISC","main":"index.js","name":"robo-voz","version":"1.0.0"}
