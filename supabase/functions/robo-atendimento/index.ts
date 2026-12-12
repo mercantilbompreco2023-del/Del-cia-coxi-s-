@@ -465,6 +465,49 @@ async function visaoAdm(
   return texto.slice(0, 900);
 }
 
+
+// Biblioteca de figurinhas oficiais (imagens do dono, hospedadas no
+// Pages da loja; .webp 512x512 e o formato de figurinha do WhatsApp,
+// .jpg vai como imagem com legenda curta).
+const FIGURINHAS: Record<string, { titulo: string; jpg: string; webp: string }> = {
+  confirmado: { titulo: "Pedido confirmado", jpg: "https://delicia-coxis-loja.pages.dev/figurinha-pedido-confirmado.jpg", webp: "https://delicia-coxis-loja.pages.dev/figurinha-pedido-confirmado.webp" },
+  saiu_entrega: { titulo: "Saiu para entrega", jpg: "https://delicia-coxis-loja.pages.dev/figurinha-saiu-entrega.jpg", webp: "https://delicia-coxis-loja.pages.dev/figurinha-saiu-entrega.webp" },
+  entregue: { titulo: "Obrigado pela preferencia", jpg: "https://delicia-coxis-loja.pages.dev/figurinha-obrigado.jpg", webp: "https://delicia-coxis-loja.pages.dev/figurinha-obrigado.webp" },
+  atendendo: { titulo: "Estamos atendendo", jpg: "https://delicia-coxis-loja.pages.dev/figurinha-estamos-atendendo.jpg", webp: "https://delicia-coxis-loja.pages.dev/figurinha-estamos-atendendo.webp" },
+};
+async function waEnviar(fone: string, payload: Record<string, unknown>) {
+  const r = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: fone, ...payload }),
+    },
+  ).catch(() => null);
+  if (!r || !r.ok) return null;
+  const resp: any = await r.json().catch(() => null);
+  return resp?.messages?.[0]?.id ?? "ok";
+}
+async function waUploadImagem(base64: string, mime: string): Promise<string | null> {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const ext = mime.includes("webp") ? "webp" : mime.includes("png") ? "png" : "jpg";
+    const fd = new FormData();
+    fd.append("messaging_product", "whatsapp");
+    fd.append("type", mime);
+    fd.append("file", new Blob([bytes], { type: mime }), `figurinha.${ext}`);
+    const r = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/media`,
+      { method: "POST", headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` }, body: fd },
+    ).catch(() => null);
+    if (!r || !r.ok) return null;
+    const resp: any = await r.json().catch(() => null);
+    return resp?.id ?? null;
+  } catch { return null; }
+}
+
 // Aviso automatico de status (delivery): 1 mensagem curta por mudanca,
 // so janela de 24h, nunca lanchonete/pessoal/dono assumindo, sem repetir.
 // Exige login admin; quem chama e o aplicativo ao mudar o status.
@@ -560,24 +603,18 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
   }
   const nome = String(pedido.cliente_nome ?? "").trim().split(" ")[0];
   const texto = `Oi${nome ? ", " + nome : ""}! Seu pedido #${pedido.numero} esta ${textos[status]}.`;
-  const r = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${WA_ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: fone,
-        type: "text",
-        text: { preview_url: false, body: texto },
-      }),
-    },
-  ).catch(() => null);
-  if (!r || !r.ok) return json({ enviado: false, motivo: "falha no envio" }, 502);
+  // Controle do painel: figurinhas[status]===false desliga a imagem
+  // daquele status (vai so o texto). Sem controle, imagem ligada.
+  const figCtrl = body.aviso_status?.figurinhas ?? {};
+  const fig = FIGURINHAS[status] && figCtrl[status] !== false ? FIGURINHAS[status] : null;
+  let messageId: string | null = null;
+  if (fig) {
+    messageId = await waEnviar(fone, { type: "image", image: { link: fig.jpg, caption: texto } });
+  }
+  if (!messageId) {
+    messageId = await waEnviar(fone, { type: "text", text: { preview_url: false, body: texto } });
+  }
+  if (!messageId) return json({ enviado: false, motivo: "falha no envio" }, 502);
   await rest("whatsapp_eventos", {
     method: "POST",
     body: JSON.stringify({
@@ -585,11 +622,11 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
       tipo_mensagem: "aviso_status",
       texto,
       erro: `${pedido.numero}:${status}`,
-      payload: { reply: texto, pedido_id: pedido.id, status },
+      payload: { reply: texto, pedido_id: pedido.id, status, figurinha: fig ? status : null, message_id: messageId },
       recebido_em: new Date().toISOString(),
     }),
   });
-  return json({ enviado: true });
+  return json({ enviado: true, figurinha: fig ? status : null });
 }
 
 
@@ -668,26 +705,31 @@ async function mensagemCliente(body: any, req: Request): Promise<Response> {
   if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
     return json({ enviado: false, motivo: "whatsapp nao configurado" }, 503);
   }
-  const r = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${WA_ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: fone,
-        type: "text",
-        text: { preview_url: false, body: texto },
-      }),
-    },
-  ).catch(() => null);
-  if (!r || !r.ok) return json({ enviado: false, motivo: "falha no envio" }, 502);
-  const resp: any = await r.json().catch(() => null);
-  const messageId = resp?.messages?.[0]?.id ?? null;
+  // Figurinha: oficial da biblioteca (chave) ou criada no painel
+  // (imagem_base64, sobe pra Meta e vai como imagem com legenda).
+  const figChave = String(mc.figurinha ?? "");
+  const fig = FIGURINHAS[figChave] ?? null;
+  const imgB64 = String(mc.imagem_base64 ?? "");
+  const imgMime = String(mc.imagem_mime ?? "image/jpeg");
+  let messageId: string | null = null;
+  let figurinhaEnviada: string | null = null;
+  if (fig) {
+    messageId = await waEnviar(fone, { type: "image", image: { link: fig.jpg, caption: texto } });
+    if (messageId) figurinhaEnviada = figChave;
+  } else if (imgB64 && imgB64.length <= 1200000 && /^image\/(jpeg|png|webp)$/.test(imgMime)) {
+    const mediaId = await waUploadImagem(imgB64, imgMime);
+    if (mediaId) {
+      messageId = await waEnviar(fone, { type: "image", image: { id: mediaId, caption: texto } });
+      if (messageId) figurinhaEnviada = "criada";
+    }
+  }
+  if (!messageId && (fig || imgB64)) {
+    return json({ enviado: false, motivo: "falha no envio da figurinha" }, 502);
+  }
+  if (!messageId) {
+    messageId = await waEnviar(fone, { type: "text", text: { preview_url: false, body: texto } });
+  }
+  if (!messageId) return json({ enviado: false, motivo: "falha no envio" }, 502);
   await rest("whatsapp_eventos", {
     method: "POST",
     body: JSON.stringify({
@@ -695,11 +737,11 @@ async function mensagemCliente(body: any, req: Request): Promise<Response> {
       tipo_mensagem: "mensagem_dono",
       texto,
       erro: null,
-      payload: { reply: texto, message_id: messageId, pedido_id: mc.pedido_id ?? null },
+      payload: { reply: texto, message_id: messageId, pedido_id: mc.pedido_id ?? null, figurinha: figurinhaEnviada },
       recebido_em: new Date().toISOString(),
     }),
   });
-  return json({ enviado: true, message_id: messageId });
+  return json({ enviado: true, message_id: messageId, figurinha: figurinhaEnviada });
 }
 
 async function handler(req: Request): Promise<Response> {
