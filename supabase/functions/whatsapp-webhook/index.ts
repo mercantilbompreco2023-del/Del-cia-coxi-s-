@@ -5,8 +5,12 @@
 // Regras anti-irritacao (ordem do dono):
 // - So responde mensagem de texto de cliente; contato pessoal nunca.
 // - Nada de texto fixo repetido: a IA le a pergunta e responde aquilo.
-// - Primeira saudacao do dia mostra botoes de sugestao (cardapio, precos,
-//   pedido), pra o cliente saber o que pode pedir. Nao repete.
+// - Fluxo do dono (2026-12-12): saudacao por horario + nome, em seguida
+//   "Confira nosso cardapio" com cardapio/combos/precos/link, depois
+//   pergunta quais salgados ou combo (qual e quais salgados), endereco,
+//   pagamento Pix/dinheiro (troco), resumo e montando/separar. Uma
+//   pergunta por vez, sem repetir. So com a loja aberta; fechada, so o
+//   aviso de fechada, sem cardapio nem pergunta.
 // - Entende audio e foto (comprovante Pix) do cliente via Gemini.
 // - REGRA DO DONO (2026-12-11 23:58): no WhatsApp ela NUNCA manda audio
 //   sozinha, so quando ele mandar no chat. Entende audio, responde texto;
@@ -55,13 +59,13 @@ const LINK_PEDIDO = "https://delicia-coxis-loja.pages.dev";
 const MENU_TEXT = [
   "🍗 *Cardápio — Delícia Coxi's*",
   "",
-  "• Coxinha de Frango",
+  "Coxinha de frango",
   "",
-  "• Risole de queijo e presunto",
+  "Risole queijo e presunto",
   "",
-  "• Enroladinho de Salsicha",
+  "Enroladinho salsicha",
   "",
-  "• Apolo",
+  "Apolo",
   "",
   "Combo 01: 4 salgados + Pepsi 1L",
   "",
@@ -89,6 +93,54 @@ const MENU_TEXT = [
   "",
   "* *delicia-coxis-loja.pages.dev*",
 ].join("\n");
+
+// Cardapio do fluxo de atendimento (regra do dono 2026-12-12): salgados,
+// combos e precos, com o link uma vez so. Vai logo depois da saudacao,
+// com "Confira nosso cardapio:" na frente.
+const CARDAPIO_FLUXO = [
+  "Confira nosso cardápio:",
+  "",
+  "🍗 *Cardápio — Delícia Coxi's*",
+  "",
+  "Salgados avulsos — R$ 6,00 cada:",
+  "",
+  "Coxinha de frango",
+  "",
+  "Risole queijo e presunto",
+  "",
+  "Enroladinho salsicha",
+  "",
+  "Apolo",
+  "",
+  "Especial: 3 salgados — R$ 21,00",
+  "",
+  "Combo 01: 4 salgados + Pepsi 1L — R$ 32,00",
+  "",
+  "Combo 02: 5 salgados + Pepsi 1L — R$ 37,00",
+  "",
+  "Combo 03: 6 salgados + Pepsi 1L — R$ 42,00",
+  "",
+  "Combo 04: 8 salgados + Pepsi 1L — R$ 53,00",
+  "",
+  "Combo 05: 10 salgados + Pepsi 1L — R$ 62,00",
+  "",
+  "Combo 06: 4 salgados + Baré 1L — R$ 30,00",
+  "",
+  "Combo 07: 5 salgados + Baré 1L — R$ 35,00",
+  "",
+  "Combo 08: 6 salgados + Baré 1L — R$ 40,00",
+  "",
+  "Combo 09: 8 salgados + Baré 1L — R$ 50,00",
+  "",
+  "Combo 10: 10 salgados + Baré 1L — R$ 58,00",
+  "",
+  "FAÇA SEU PEDIDO PELO LINK ABAIXO:",
+  "*delicia-coxis-loja.pages.dev*",
+].join("\n");
+
+// Pergunta logo depois do cardapio, no fluxo do dono.
+const PERGUNTA_PEDIDO =
+  "Quais salgados você vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vão nele 😊";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -632,6 +684,18 @@ function lojaNow(): { diaSemana: number; minutos: number; texto: string } {
   return { diaSemana, minutos: h * 60 + m, texto };
 }
 
+// Saudacao por horario (regra do dono 2026-12-12): "Boa tarde, fulano!".
+// Horario de Manaus: 05:00-11:59 bom dia, 12:00-17:59 boa tarde,
+// 18:00-04:59 boa noite. Sem nome, so a saudacao.
+export function saudacaoPorHorario(minutos: number, primeiroNome = ""): string {
+  const base = minutos >= 5 * 60 && minutos < 12 * 60
+    ? "Bom dia"
+    : minutos >= 12 * 60 && minutos < 18 * 60
+    ? "Boa tarde"
+    : "Boa noite";
+  return primeiroNome ? `${base}, ${primeiroNome}!` : `${base}!`;
+}
+
 // Identificacao de horario (regra do dono 2026-12-12): os dias e as
 // horas vem da configuracao do APLICATIVO no banco
 // (delivery_funcionamento: dias, hora_abertura, hora_fechamento), a
@@ -970,15 +1034,14 @@ function systemPrompt(contexto: string): string {
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
     "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\" (sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
-    "Como montar o pedido pelo chat (Etapa 3):",
-    "- FLUXO COMBO (regra do dono): se o cliente disser que quer combo, tocar em 'Fazer pedido' ou pedir pra fazer pedido sem ja ter escolhido os itens, PRIMEIRO mostre os combos numerados com quantidade de salgados, refrigerante e preco, exatamente assim (uma mensagem so), e so depois pergunte qual combo ele quer. Nunca pergunte 'qual combo?' sem antes mostrar a lista, porque o cliente nao sabe os combos de cabeca:",
-    "  'Temos estes combos:\\nCombo 01: 4 salgados + Pepsi 1L — R$ 32,00\\nCombo 02: 5 salgados + Pepsi 1L — R$ 37,00\\nCombo 03: 6 salgados + Pepsi 1L — R$ 42,00\\nCombo 04: 8 salgados + Pepsi 1L — R$ 53,00\\nCombo 05: 10 salgados + Pepsi 1L — R$ 62,00\\nCombo 06: 4 salgados + Bare 1L — R$ 30,00\\nCombo 07: 5 salgados + Bare 1L — R$ 35,00\\nCombo 08: 6 salgados + Bare 1L — R$ 40,00\\nCombo 09: 8 salgados + Bare 1L — R$ 50,00\\nCombo 10: 10 salgados + Bare 1L — R$ 58,00\\nQual combo voce quer? Se preferir salgados avulsos, e R$ 6,00 cada.'",
-    "- Depois que o cliente escolher o numero do combo, pergunte os sabores: 'Quais sabores vao nos N salgados? Temos Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha e Apolo.' A soma dos sabores tem que bater com a quantidade de salgados do combo escolhido. Se o cliente ja escolheu combo e sabores, nao repita a lista (sem spam).",
-    "- Colete, perguntando uma coisa de cada vez e sem repetir o que o cliente ja disse: (1) itens e sabores de cada combo/Especial (a soma dos sabores tem que bater com a quantidade de salgados do combo); (2) nome; (3) endereco completo: rua, numero, bairro e ponto de referencia; (4) pagamento: Pix ou dinheiro (se dinheiro, troco para quanto).",
-    "- Confira o pedido minimo de R$ 21,00 em salgados e a disponibilidade nos dados acima. Se faltar salgado pro minimo, avise quanto falta.",
-    "- Com tudo coletado, mostre um resumo curto (itens com sabores, total dos itens, endereco e pagamento), avise que a taxa de entrega e confirmada pelo dono conforme o endereco, e pergunte: 'Confirma o pedido?'.",
-    "- SOMENTE depois que o cliente confirmar (sim, confirma, pode mandar etc.), responda com uma frase curta de confirmacao e, no final da resposta, o bloco do pedido exatamente neste formato, sem texto depois dele:",
-    '[PEDIDO]{"nome":"Nome do cliente","rua":"Rua X","numero":"123","bairro":"Centro","referencia":"perto de...","pagamento":"pix","troco_para":null,"itens":[{"codigo":"combo01","qtd":1,"sabores":{"coxinha":2,"risole":2}}],"obs":""}[/PEDIDO]',
+    "Fluxo de atendimento (regra do dono 2026-12-12), nesta ordem, uma pergunta por vez e sem repetir o que ja foi dito/mostrado nesta conversa:",
+    "- Passo 1 - saudacao por horario com o primeiro nome do cliente (ex.: 'Boa tarde, Maria!'; sem nome, so 'Boa tarde!'). Passo 2 - em seguida, 'Confira nosso cardapio:' com o cardapio do fluxo abaixo (salgados, combos e precos, salgado e combo um por linha com linha em branco entre eles, e o link). Passo 3 - logo depois, pergunte: 'Quais salgados voce vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vao nele'. Se o cliente ja comecou escolhendo item/combo, ou se saudacao/cardapio ja foram nesta conversa, nao repita: siga do passo em que ele esta.",
+    "- Se ele escolher combo sem dizer os sabores, pergunte so os sabores: 'Quais sabores vao nos N salgados?' listando organizado, um por linha com linha em branco: Coxinha de frango / Risole queijo e presunto / Enroladinho salsicha / Apolo. A soma dos sabores tem que bater com a quantidade do combo/Especial. Nunca pergunte 'qual combo?' sem antes mostrar o cardapio do fluxo.",
+    "- Passo 4 - com os itens fechados, pergunte o endereco de entrega (rua, numero, bairro e referencia). Se faltar parte, pergunte so o que falta. Nome: use o do perfil; so pergunte se nao souber.",
+    "- Passo 5 - pergunte a forma de pagamento: Pix ou dinheiro? Se dinheiro, pergunte se precisa de troco e pra quanto. Se Pix, a chave e o comprovante vao no fechamento (passo 6).",
+    "- Confira o pedido minimo de R$ 21,00 em salgados e a disponibilidade nos dados acima. Se faltar salgado pro minimo, avise quanto falta antes de seguir.",
+    "- Passo 6 - com tudo coletado, mostre um resumo curto (itens com sabores, total dos itens, endereco e pagamento), avise que dependendo do endereco tem taxa de entrega confirmada pelo dono, e pergunte: 'Confirma o pedido?'.",
+    "- SOMENTE depois que o cliente confirmar (sim, confirma, pode mandar etc.), responda curto que esta montando o pedido e ja vai mandar pra separar (ex.: 'Prontinho! Estou montando seu pedido e ja vou mandar pra separar 🍗') e, no final da resposta, o bloco do pedido exatamente neste formato, sem texto depois dele. Se o pagamento for Pix, o sistema manda a chave e pede o comprovante junto do numero do pedido; nao repita a chave nem peca o comprovante antes da confirmacao.",
     "- Codigos dos itens: coxinha, risole, enroladinho, apolo (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
     "- Nunca invente dado que o cliente nao deu. Se faltar alguma informacao, pergunte em vez de montar o bloco.",
     "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco. No sabado e no domingo responda somente o aviso de fechado acima, sem oferecer agendar (so anote agendamento se o cliente pedir com horario certo, terminando com [ALERTA_DONO]). Nos outros dias, ofereca agendar ou pedir no proximo horario de funcionamento.",
@@ -990,7 +1053,7 @@ function systemPrompt(contexto: string): string {
     "- Pergunte somente o indispensavel, uma pergunta por vez, e nunca pergunte de novo o que o cliente ja informou. Entenda resposta curta (sim, nao, so isso, pode ser) pelo contexto. Depois de responder, aguarde o cliente.",
     "- Nao ofereca produto repetidamente nem informacao nao pedida, salvo pra evitar erro no pedido. Pouco emoji.",
     "- Se pedirem o cardapio, mande exatamente o texto do cardapio abaixo, sem mudar nada.",
-    "- Se o cliente quiser pedir (ou tocar em 'Fazer pedido') sem ja ter escolhido, mostre primeiro os combos numerados com quantidade, refrigerante e preco (lista do FLUXO COMBO acima) e pergunte qual ele quer; depois pergunte os sabores. Monte o pedido aqui na conversa, ou mande o link se ele preferir pedir por la.",
+    "- Se o cliente quiser pedir (ou tocar em 'Fazer pedido') sem ja ter escolhido, siga o fluxo do dono acima: saudacao (se ainda nao houve), 'Confira nosso cardapio:' com o cardapio do fluxo e a pergunta dos salgados/combo. Nao repita cardapio ja mostrado nesta conversa.",
     "- Se a loja estiver FECHADA e o cliente quiser pedir agora: no sabado e no domingo responda somente o aviso de fechado acima. Nos outros dias avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
     "- Pedido agendado com horario certo e aceito mesmo fora do horario: confirme que anotou o horario, diga que o dono confirma e termine a resposta com [ALERTA_DONO].",
     "- Use somente os precos e a disponibilidade dos dados acima. Nunca invente preco, estoque, prazo ou desconto.",
@@ -1000,8 +1063,8 @@ function systemPrompt(contexto: string): string {
     "- Se for assunto da loja mas voce nao souber responder, responda somente: [CHAMAR_DONO]",
     "- Se a mensagem nao tiver nada a ver com a loja (assunto pessoal, engano, corrente, propaganda), responda somente: [SILENCIO]",
     "",
-    "Texto do cardapio (mandar exatamente assim quando pedirem):",
-    MENU_TEXT,
+    "Cardapio do fluxo (mandar exatamente assim no passo 2 e quando pedirem o cardapio):",
+    CARDAPIO_FLUXO,
   ].join("\n");
 }
 
@@ -2460,11 +2523,12 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      // Primeira saudacao do dia: cumprimenta e mostra os botoes de
-      // sugestao, pra o cliente saber o que pode pedir. Nao repete.
+      // Primeira saudacao do dia, loja aberta: fluxo do dono em
+      // sequencia - saudacao por horario + nome, "Confira nosso
+      // cardapio" com precos/link e a pergunta dos salgados/combo.
+      // Nao repete no mesmo dia.
       if (!buttonReply && type === "text" && isGreeting(text) &&
         await repliesToday(phone) === 0) {
-        const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
         if (contexto.aberta === false) {
           // Fechado: so o aviso, sem botoes/cardapio/pergunta.
           if (await avisouFechadaHoje(phone)) {
@@ -2485,9 +2549,11 @@ Deno.serve(async (req) => {
             .eq("message_id", messageId);
           continue;
         }
-        const body =
-          `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Como posso ajudar?`;
-        await sendWhatsAppButtons(phone, body);
+        const saudacao = saudacaoPorHorario(lojaNow().minutos, primeiroNome);
+        await sendWhatsAppText(phone, saudacao);
+        await sendWhatsAppText(phone, CARDAPIO_FLUXO);
+        await sendWhatsAppText(phone, PERGUNTA_PEDIDO);
+        const body = `${saudacao}\n\n${CARDAPIO_FLUXO}\n\n${PERGUNTA_PEDIDO}`;
         await supabase.from("whatsapp_eventos")
           .update({
             processado_em: new Date().toISOString(),
@@ -2495,8 +2561,7 @@ Deno.serve(async (req) => {
             payload: {
               message: m,
               contacts: item.contacts,
-              reply:
-                `${body} [botões: Ver cardápio | Preços e combos | Fazer pedido]`,
+              reply: body,
             },
           })
           .eq("message_id", messageId);
@@ -2554,9 +2619,9 @@ Deno.serve(async (req) => {
           const criado = await criarPedidoChat(phone, dados);
           pedidoCriado = criado;
           cleanReply +=
-            `\n\n✅ Pedido #${criado.numero} confirmado! Total dos itens: ${brl(criado.total)} (taxa de entrega conforme o endereço, o dono confirma).` +
+            `\n\n✅ Pedido #${criado.numero} montado, já vou mandar pra separar 🍗 Total dos itens: ${brl(criado.total)} (taxa de entrega conforme o endereço, o dono confirma).` +
             (String(dados.pagamento).toLowerCase() === "pix"
-              ? "\nPix: adevaldomarques90@gmail.com (ADEVALDO MARQUES DA SILVA). Manda o comprovante aqui depois de pagar 📸"
+              ? "\nPix: adevaldomarques90@gmail.com (ADEVALDO MARQUES DA SILVA). Depois de pagar, manda o comprovante aqui pra gente confirmar 📸"
               : "");
           await alertOwner(
             `🛎️ Delícia Coxi's — PEDIDO NOVO pelo WhatsApp #${criado.numero}: ${dados.nome} (${phone}), ${criado.resumo}, total ${brl(criado.total)}, ${dados.pagamento}. Endereço: ${dados.rua}, ${dados.numero ?? ""}, ${dados.bairro}${dados.referencia ? ` (${dados.referencia})` : ""}. Já caiu no painel.`,
