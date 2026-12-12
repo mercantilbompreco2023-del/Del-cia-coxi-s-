@@ -1269,6 +1269,10 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- fechamento",
     "- pendentes (quem esta devendo / encomendas pendentes)",
     "- pedidos de hoje",
+    "- resumo do dia",
+    "- relatorio da semana",
+    "- relatorio do mes",
+    "- pedido NUMERO (consultar um pedido pelo numero)",
     "- hoje nao vamos abrir",
     "- vamos abrir",
     "- liga a ia",
@@ -1304,6 +1308,85 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+// Relatorio do periodo (semana/mes) e resumo inteligente do dia.
+async function relatorioTexto(dias: number, rotulo: string): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const desde = new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
+  const { data: pedidos } = await supabase
+    .from("pedidos")
+    .select("id, tipo, total, valor_pago, status")
+    .gte("created_at", desde)
+    .neq("status", "cancelado");
+  const lista = pedidos ?? [];
+  const soma = (arr: any[], campo: string) =>
+    arr.reduce((a, p) => a + Number(p[campo] ?? 0), 0);
+  const delivery = lista.filter((p: any) => p.tipo === "pedido");
+  const encomendas = lista.filter((p: any) => p.tipo === "encomenda");
+  const { data: pagamentos } = await supabase
+    .from("pagamentos")
+    .select("valor, forma")
+    .gte("created_at", desde);
+  const porForma = (forma: string) =>
+    (pagamentos ?? []).filter((p: any) => p.forma === forma)
+      .reduce((a: number, p: any) => a + Number(p.valor), 0);
+  let maisVendidos = "";
+  if (lista.length) {
+    const { data: itens } = await supabase
+      .from("pedido_itens")
+      .select("nome, quantidade, pedido_id")
+      .in("pedido_id", lista.map((p: any) => p.id).slice(0, 500));
+    const mapa: Record<string, number> = {};
+    for (const i of itens ?? []) {
+      if (/componente/i.test(i.nome)) continue;
+      mapa[i.nome] = (mapa[i.nome] ?? 0) + Number(i.quantidade);
+    }
+    const top = Object.entries(mapa).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (top.length) {
+      maisVendidos = `\nMais vendidos: ${top.map(([n, q]) => `${n} (${q})`).join(", ")}`;
+    }
+  }
+  return [
+    `📊 Relatório — ${rotulo}`,
+    `Delivery: ${delivery.length} pedidos, ${brl(soma(delivery, "total"))}`,
+    `Encomendas: ${encomendas.length}, ${brl(soma(encomendas, "total"))}`,
+    `Vendido: ${brl(soma(lista, "total"))}`,
+    `Recebido: Pix ${brl(porForma("pix"))}, dinheiro ${brl(porForma("dinheiro"))}`,
+    `Pendente no período: ${brl(soma(lista, "total") - soma(lista, "valor_pago"))}`,
+  ].join("\n") + maisVendidos;
+}
+
+async function resumoDiaTexto(): Promise<string> {
+  const fechamento = await fechamentoHoje();
+  const relatorio = await relatorioTexto(1, "hoje");
+  const estoque = await estoqueTexto();
+  return `${fechamento}\n\n${relatorio}\n\n${estoque}`;
+}
+
+// Consulta do dono: pedido por numero.
+async function pedidoNumeroTexto(numero: number): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const { data: p } = await supabase
+    .from("pedidos")
+    .select("id, numero, tipo, cliente_nome, telefone, total, valor_pago, forma_pagamento, status, modalidade")
+    .eq("numero", numero)
+    .maybeSingle();
+  if (!p) return `Não achei o pedido #${numero}.`;
+  const { data: itens } = await supabase
+    .from("pedido_itens")
+    .select("nome, quantidade")
+    .eq("pedido_id", p.id);
+  const linhas = (itens ?? [])
+    .filter((i: any) => !/componente/i.test(i.nome))
+    .map((i: any) => `• ${i.quantidade}x ${i.nome}`);
+  const falta = Number(p.total) - Number(p.valor_pago);
+  return [
+    `🛎️ ${p.tipo === "encomenda" ? "Encomenda" : "Pedido"} #${p.numero} — ${p.cliente_nome ?? ""} (${p.telefone ?? ""})`,
+    ...linhas,
+    `Total: ${brl(Number(p.total))} | Pago: ${brl(Number(p.valor_pago))} | Falta: ${brl(Math.max(0, falta))}`,
+    `Pagamento: ${p.forma_pagamento ?? ""} | Status: ${p.status} | ${p.modalidade ?? ""}`,
+  ].join("\n");
 }
 
 // Encomenda de lanchonete avisada pelo dono: "15 coxinha e 10 apolo pra
@@ -1560,6 +1643,14 @@ async function executarComandoDono(
     resposta = await pendentesTexto();
   } else if (/pedidos de hoje|encomendas de hoje|o que entrou hoje/.test(t)) {
     resposta = await pedidosHojeTexto();
+  } else if (/resumo do dia|resumo de hoje|painel/.test(t)) {
+    resposta = await resumoDiaTexto();
+  } else if (/relatorio.*(semana|semanal)|vendas da semana/.test(t)) {
+    resposta = await relatorioTexto(7, "últimos 7 dias");
+  } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
+    resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/^(pedido|encomenda)\s*#?\s*(\d+)$/.test(t)) {
+    resposta = await pedidoNumeroTexto(Number(t.match(/(\d+)$/)![1]));
   } else {
     resposta = await atualizarPagamentoDono(t) ??
       await registrarEncomendaDono(t) ?? "";
