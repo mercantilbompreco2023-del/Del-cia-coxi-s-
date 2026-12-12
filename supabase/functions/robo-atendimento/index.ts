@@ -197,7 +197,7 @@ export function validarAcoes(
   const lista = Array.isArray(acoesBrutas) ? acoesBrutas.slice(0, 6) : [];
   const fimDeSemana = [0, 6].includes(lojaNow().diaSemana);
   const avisoFechada = fimDeSemana
-    ? "Oi! A Delícia Coxi's está fechado hoje. Voltamos na segunda!"
+    ? "Oi! Estamos fechados hoje. Voltamos na segunda. Desde já, DELÍCIA COXI'S SALGADOS"
     : "A loja está fechada agora (seg a sex, 14:40 às 17:00; sábado e domingo fechado).";
   // Carrinho projetado = atual + adições aceitas (pra mínimo/refri).
   const projetado: ItemCarrinho[] = carrinho.map((i) => ({ ...i }));
@@ -346,7 +346,7 @@ function promptSistema(produtos: Produto[], aberta: boolean): string {
   }).join("\n") || "(catálogo indisponível)";
   return [
     "Você é o robozinho atendente da Delícia Coxi's, salgados delivery em Mucajaí (Roraima), dentro do cardápio do cliente.",
-    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp). No fim de semana, o aviso ao cliente é somente: "Oi! A Delícia Coxi's está fechado hoje. Voltamos na segunda!" (sem horário e sem oferecer agendar).`,
+    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp). No fim de semana, o aviso ao cliente é somente: "Oi! Estamos fechados hoje. Voltamos na segunda. Desde já, DELÍCIA COXI'S SALGADOS" (sem horário e sem oferecer agendar).`,
     "Produtos e preços reais:",
     catalogo,
     "Regras:",
