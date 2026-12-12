@@ -21,11 +21,11 @@
 // - Comando pelo proprio numero da loja (2026-12-12): mensagens que o dono
 //   envia pelo aplicativo WhatsApp Business chegam pelo campo de
 //   coexistencia smb_message_echoes. So vira comando se comecar com
-//   "Robozinho"; conversa normal dele com cliente e ignorada por completo
-//   (nem registrada). A confirmacao vai pro numero pessoal dele, nunca
-//   pra conversa onde ele digitou. Mensagem enviada pela API nao e echo
-//   do aplicativo e as confirmacoes nao comecam com "Robozinho", entao
-//   nao ha loop.
+//   "Robozinho", "Coxi's"/"Coxis" ou "Delicia"; conversa normal dele
+//   com cliente e ignorada por completo (nem registrada). A confirmacao
+//   vai pro numero pessoal dele, nunca pra conversa onde ele digitou.
+//   Mensagem enviada pela API nao e echo do aplicativo e as
+//   confirmacoes nao comecam com esses prefixos, entao nao ha loop.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -1943,14 +1943,31 @@ async function executarComandoDono(
   return null;
 }
 
-// Echo do aplicativo so vira comando se comecar com "Robozinho".
+// Echo do aplicativo so vira comando se comecar com "Robozinho",
+// "Coxi's"/"Coxis"/"Coxi" ou "Delicia"/"Delicia Coxi's" (nome que o
+// dono usa pra chamar a IA; print dele 2026-12-12 14:29 nao executou
+// porque so "Robozinho" era aceito).
 // Devolve o texto do comando sem o prefixo, ou null pra ignorar.
-function comandoDoEcho(text: string): string | null {
+// "Coxi's"/"Delicia" so valem como comando em "Mensagens para mim"
+// (aceitarNomeIA): numa conversa com cliente, comecar com o nome da
+// loja e conversa normal dele e nao pode virar comando nem tirar o
+// silencio de "dono assumiu". "Robozinho" vale como antes.
+function comandoDoEcho(text: string, aceitarNomeIA = true): string | null {
   const limpo = String(text ?? "").trim();
   const normalizado = limpo.toLowerCase().normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-  if (!/^robozinho\b/.test(normalizado)) return null;
-  const resto = limpo.replace(/^\s*robozinho\b[\s:,-]*/i, "").trim();
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[’‘`]/g, "'");
+  const prefixo = normalizado.match(
+    /^(robozinho|coxi'?s|coxi|delicia(\s+coxi'?s)?)\b/,
+  );
+  if (!prefixo) return null;
+  if (prefixo[1] !== "robozinho" && !aceitarNomeIA) return null;
+  const resto = limpo
+    .replace(
+      /^\s*(robozinho|coxi['’‘`]?s|coxi|del[íi]cia(\s+coxi['’‘`]?s)?)\b[\s:,-]*/i,
+      "",
+    )
+    .trim();
   return resto || null;
 }
 
@@ -2014,14 +2031,23 @@ Deno.serve(async (req) => {
   }
 
   // Comando do dono pelo proprio numero da loja: o que ele envia pelo
-  // aplicativo WhatsApp Business volta aqui como echo. So age com o
-  // prefixo "Robozinho"; o resto e conversa normal e nao e registrado.
+  // aplicativo WhatsApp Business volta aqui como echo. So age com os
+  // prefixos de comando (Robozinho/Coxi's/Delicia); o resto e conversa
+  // normal e nao e registrado como comando.
   for (const item of echoes) {
     const e = item.echo;
     const echoId = String(e.id ?? "");
     const de = String(e.from ?? "").replace(/\D/g, "");
     const textoEcho = e.type === "text" ? String(e.text?.body ?? "") : "";
-    const comando = textoEcho ? comandoDoEcho(textoEcho) : null;
+    const paraEcho = String(e.to ?? "").replace(/\D/g, "");
+    // "Mensagens para mim" (destino = proprio numero da loja ou o
+    // pessoal dele): ai "Coxi's"/"Delicia" tambem e comando. Numa
+    // conversa com cliente, so "Robozinho" comanda.
+    const paraSiMesmo = !paraEcho || paraEcho === OWNER_NUMBER ||
+      paraEcho.endsWith(STORE_NUMBER.slice(-8));
+    const comando = textoEcho
+      ? comandoDoEcho(textoEcho, paraSiMesmo)
+      : null;
     if (!echoId) continue;
     // Remetente tem que ser o numero da loja (com ou sem o 9).
     if (!de.endsWith(STORE_NUMBER.slice(-8))) continue;
@@ -2064,7 +2090,7 @@ Deno.serve(async (req) => {
     try {
       const resultado = await executarComandoDono(comando);
       const resposta = resultado?.resposta ??
-        "🤖 Nao entendi o comando. Exemplos: \"Robozinho estoque\", \"Robozinho monta pedido Jeferson padaria, 20 coxinha, pagamento pendente\", \"Robozinho fechamento\".";
+        "🤖 Nao entendi o comando. Exemplos: \"Coxi's estoque\", \"Coxi's monta pedido da padaria, 20 coxinha, pagamento pendente\", \"Robozinho fechamento\".";
       // Confirmacao sempre em texto, so pro pessoal do dono.
       await sendWhatsAppText(OWNER_NUMBER, resposta);
       await supabase.from("whatsapp_eventos")
@@ -2183,7 +2209,7 @@ Deno.serve(async (req) => {
         }
       }
       // Comando do dono pelo WhatsApp pessoal (mesma logica do echo).
-      // Aceita com ou sem o prefixo "Robozinho".
+      // Aceita com ou sem o prefixo (Robozinho/Coxi's/Delicia).
       if (phone === OWNER_NUMBER && (type === "text" || donoVeioAudio)) {
         const comandoTexto = comandoDoEcho(text) ?? text;
         const resultado = await executarComandoDono(comandoTexto);
