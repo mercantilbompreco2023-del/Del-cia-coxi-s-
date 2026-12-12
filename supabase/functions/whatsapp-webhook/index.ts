@@ -632,18 +632,85 @@ function lojaNow(): { diaSemana: number; minutos: number; texto: string } {
   return { diaSemana, minutos: h * 60 + m, texto };
 }
 
-// Identificacao de horario (regra do dono 2026-12-12): decisao
-// deterministica pelo relogio de Manaus, nunca pelo banco/Gemini.
-// seg-sex 14:40-17:00 atende; antes avisa que abre 14:40; depois
-// avisa que fechou e quando volta (sexta -> segunda); sab/dom aviso
-// AVISO IMPORTANTE voltando segunda. 14:40 abre, 17:00 ja fechou.
+// Identificacao de horario (regra do dono 2026-12-12): os dias e as
+// horas vem da configuracao do APLICATIVO no banco
+// (delivery_funcionamento: dias, hora_abertura, hora_fechamento), a
+// mesma fonte que o cardapio le via delivery_funcionamento_publico.
+// Se a leitura falhar ou vier invalida, fallback seg-sex 14:40-17:00.
+// Sabado/domingo nunca abrem (o aplicativo tambem filtra 1-5).
+export type Funcionamento = {
+  dias: number[];
+  abreMin: number;
+  fechaMin: number;
+  abreTxt: string;
+  fechaTxt: string;
+};
+export const FUNCIONAMENTO_PADRAO: Funcionamento = {
+  dias: [1, 2, 3, 4, 5],
+  abreMin: 14 * 60 + 40,
+  fechaMin: 17 * 60,
+  abreTxt: "14:40",
+  fechaTxt: "17:00",
+};
+function horaParaMinutos(v: unknown): { min: number; txt: string } | null {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? "").trim());
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return { min: h * 60 + min, txt: `${String(h).padStart(2, "0")}:${m[2]}` };
+}
+export function normalizarFuncionamento(row: any): Funcionamento {
+  const dias = Array.isArray(row?.dias)
+    ? [...new Set(row.dias.map(Number).filter((d: number) => d >= 1 && d <= 5))]
+      .sort()
+    : [];
+  const abre = horaParaMinutos(row?.hora_abertura);
+  const fecha = horaParaMinutos(row?.hora_fechamento);
+  if (!dias.length || !abre || !fecha || fecha.min <= abre.min) {
+    return FUNCIONAMENTO_PADRAO;
+  }
+  return {
+    dias,
+    abreMin: abre.min,
+    fechaMin: fecha.min,
+    abreTxt: abre.txt,
+    fechaTxt: fecha.txt,
+  };
+}
+const NOMES_DIA = [
+  "domingo",
+  "segunda-feira",
+  "terça-feira",
+  "quarta-feira",
+  "quinta-feira",
+  "sexta-feira",
+  "sábado",
+];
+// Proximo dia de funcionamento depois de `diaSemana` (1=amanha...).
+function proximoDiaAberto(
+  diaSemana: number,
+  func: Funcionamento,
+): { rotulo: string; dia: number } {
+  for (let i = 1; i <= 7; i++) {
+    const d = (diaSemana + i) % 7;
+    if (func.dias.includes(d)) {
+      return { rotulo: i === 1 ? "amanhã" : `na ${NOMES_DIA[d]}`, dia: d };
+    }
+  }
+  return { rotulo: "na segunda-feira", dia: 1 };
+}
 export function estadoHorarioLoja(
   agora: { diaSemana: number; minutos: number },
   primeiroNome = "",
   donoFechouHoje = false,
+  func: Funcionamento = FUNCIONAMENTO_PADRAO,
 ): { aberta: boolean; tipo: string; aviso: string } {
   const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
   const ola = primeiroNome ? `Olá, ${primeiroNome}!` : "Olá!";
+  const volta = proximoDiaAberto(agora.diaSemana, func);
+  const voltaTxt = volta.dia === 1 && volta.rotulo !== "amanhã"
+    ? "na segunda"
+    : `${volta.rotulo} às ${func.abreTxt}`;
   if (agora.diaSemana === 0 || agora.diaSemana === 6) {
     return {
       aberta: false,
@@ -652,32 +719,35 @@ export function estadoHorarioLoja(
         `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!`,
     };
   }
-  if (donoFechouHoje) {
+  if (donoFechouHoje || !func.dias.includes(agora.diaSemana)) {
     return {
       aberta: false,
-      tipo: "dono_fechou_hoje",
-      aviso: agora.diaSemana === 5
-        ? `${oi} Hoje não teremos atendimento. Voltamos na segunda!`
-        : `${oi} Hoje não teremos atendimento. Voltamos amanhã às 14:40!`,
+      tipo: donoFechouHoje ? "dono_fechou_hoje" : "dia_fechado",
+      aviso: `${oi} Hoje não teremos atendimento. Voltamos ${voltaTxt}!`,
     };
   }
-  if (agora.minutos < 14 * 60 + 40) {
+  if (agora.minutos < func.abreMin) {
     return {
       aberta: false,
       tipo: "antes_de_abrir",
-      aviso: `${oi} Ainda não abrimos. Abrimos hoje às 14:40!`,
+      aviso: `${oi} Ainda não abrimos. Abrimos hoje às ${func.abreTxt}!`,
     };
   }
-  if (agora.minutos >= 17 * 60) {
+  if (agora.minutos >= func.fechaMin) {
     return {
       aberta: false,
       tipo: "depois_de_fechar",
-      aviso: agora.diaSemana === 5
-        ? `${oi} Já fechamos hoje. Voltamos na segunda!`
-        : `${oi} Já fechamos hoje. Voltamos amanhã às 14:40!`,
+      aviso: `${oi} Já fechamos hoje. Voltamos ${voltaTxt}!`,
     };
   }
   return { aberta: true, tipo: "aberta", aviso: "" };
+}
+export function textoHorario(func: Funcionamento): string {
+  const nomes = func.dias.map((d) => NOMES_DIA[d]);
+  const diasTxt = func.dias.join() === "1,2,3,4,5"
+    ? "segunda a sexta"
+    : nomes.join(", ");
+  return `${diasTxt}, das ${func.abreTxt} as ${func.fechaTxt}; sabado e domingo fechado`;
 }
 
 function brl(v: number): string {
@@ -802,12 +872,19 @@ function comandoDono(text: string): "fechar" | "abrir" | null {
 async function lojaContexto(
   phone: string,
   primeiroNome: string,
-): Promise<{ texto: string; aberta: boolean | null; donoFechouHoje: boolean }> {
+): Promise<{
+  texto: string;
+  aberta: boolean | null;
+  donoFechouHoje: boolean;
+  estado: { aberta: boolean; tipo: string; aviso: string };
+  func: Funcionamento;
+}> {
   const now = lojaNow();
   let produtosTxt = "(catalogo indisponivel no momento)";
-  let aberta: boolean = estadoHorarioLoja(now).aberta;
+  let func: Funcionamento = FUNCIONAMENTO_PADRAO;
+  let aberta: boolean = estadoHorarioLoja(now, "", false, func).aberta;
   let donoFechouHoje = false;
-  let horarioTxt = "segunda a sexta, das 14:40 as 17:00; sabado e domingo fechado";
+  let horarioTxt = textoHorario(func);
 
   if (supabase) {
     const { data: produtos } = await supabase
@@ -825,31 +902,44 @@ async function lojaContexto(
       }).join("\n");
     }
 
-    const { data: cfg } = await supabase
-      .from("configuracoes")
-      .select("loja_aberta, loja_abertura_manual")
-      .eq("id", 1)
-      .maybeSingle();
+    const [{ data: cfg }, { data: funcRow }] = await Promise.all([
+      supabase
+        .from("configuracoes")
+        .select("loja_aberta, loja_abertura_manual")
+        .eq("id", 1)
+        .maybeSingle(),
+      // Dias/horas da configuracao do aplicativo (fonte unica).
+      supabase
+        .from("delivery_funcionamento")
+        .select("dias, hora_abertura, hora_fechamento")
+        .eq("id", 1)
+        .maybeSingle(),
+    ]);
+    func = normalizarFuncionamento(funcRow);
+    horarioTxt = textoHorario(func);
     const comando = await comandoDonoHoje();
     // Fechamento manual de hoje (comando do dono ou loja_aberta=false
     // no aplicativo). Comando de outro dia expirado nao fecha hoje.
     donoFechouHoje = comando === "fechada" ||
       (comando !== "aberta" && comando !== "expirado" &&
         cfg?.loja_aberta === false && !cfg?.loja_abertura_manual);
-    aberta = estadoHorarioLoja(now, "", donoFechouHoje).aberta;
-    // Abertura manual explicita do dono vence o relogio.
-    if (cfg?.loja_abertura_manual || comando === "aberta") aberta = true;
+    aberta = estadoHorarioLoja(now, "", donoFechouHoje, func).aberta;
+    // Abertura manual so vale se o dono mandou abrir HOJE (comando
+    // datado). Flag loja_abertura_manual velha no banco NAO abre a
+    // loja num dia fechado (foi o que mandou saudacao+botoes no
+    // sabado): quem manda e a configuracao do aplicativo.
+    if (comando === "aberta") aberta = true;
   }
 
   const pedidos = await pedidosCliente(phone);
   const texto = [
     `Agora na loja: ${now.texto}. A loja esta ${aberta ? "ABERTA" : "FECHADA"} (estado: ${
-      estadoHorarioLoja(now, primeiroNome, donoFechouHoje).tipo
+      estadoHorarioLoja(now, primeiroNome, donoFechouHoje, func).tipo
     }).` +
     (aberta
       ? ""
       : ` Se precisar avisar que esta fechada, use somente este texto exato, sem trocar o dia nem o horario: "${
-        estadoHorarioLoja(now, primeiroNome, donoFechouHoje).aviso
+        estadoHorarioLoja(now, primeiroNome, donoFechouHoje, func).aviso
       }"`),
     `Horario de funcionamento: ${horarioTxt}.` +
     (donoFechouHoje
@@ -861,7 +951,8 @@ async function lojaContexto(
       : "Nome do cliente: nao informado.",
     `Pedidos recentes deste numero:\n${pedidos}`,
   ].join("\n");
-  return { texto, aberta, donoFechouHoje };
+  const estado = estadoHorarioLoja(now, primeiroNome, donoFechouHoje, func);
+  return { texto, aberta, donoFechouHoje, estado, func };
 }
 
 function systemPrompt(contexto: string): string {
@@ -2350,11 +2441,7 @@ Deno.serve(async (req) => {
           await skip("fechada_ja_avisou");
           continue;
         }
-        const aviso = estadoHorarioLoja(
-          lojaNow(),
-          primeiroNome,
-          contexto.donoFechouHoje,
-        ).aviso;
+        const aviso = contexto.estado.aviso;
         await sendWhatsAppText(phone, aviso);
         await supabase.from("whatsapp_eventos")
           .update({
@@ -2375,9 +2462,28 @@ Deno.serve(async (req) => {
       if (!buttonReply && type === "text" && isGreeting(text) &&
         await repliesToday(phone) === 0) {
         const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
-        const body = contexto.aberta === false
-          ? `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Agora estamos fechados — funcionamos de segunda a sexta, das 14:40 às 17:00; sábado e domingo fechado. Posso ajudar?`
-          : `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Como posso ajudar?`;
+        if (contexto.aberta === false) {
+          // Fechado: so o aviso, sem botoes/cardapio/pergunta.
+          if (await avisouFechadaHoje(phone)) {
+            await skip("fechada_ja_avisou");
+            continue;
+          }
+          await sendWhatsAppText(phone, contexto.estado.aviso);
+          await supabase.from("whatsapp_eventos")
+            .update({
+              processado_em: new Date().toISOString(),
+              erro: null,
+              payload: {
+                message: m,
+                contacts: item.contacts,
+                reply: contexto.estado.aviso,
+              },
+            })
+            .eq("message_id", messageId);
+          continue;
+        }
+        const body =
+          `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Como posso ajudar?`;
         await sendWhatsAppButtons(phone, body);
         await supabase.from("whatsapp_eventos")
           .update({

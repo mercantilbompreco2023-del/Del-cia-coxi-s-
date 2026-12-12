@@ -114,37 +114,120 @@ export function lojaNow(agoraMs: number = Date.now()) {
   };
 }
 
+// Dias/horas da configuracao do APLICATIVO no banco
+// (delivery_funcionamento: dias, hora_abertura, hora_fechamento), a
+// mesma fonte do cardapio. Leitura falhou/invalida: fallback
+// seg-sex 14:40-17:00. Sabado/domingo nunca abrem (app filtra 1-5).
+export type Funcionamento = {
+  dias: number[];
+  abreMin: number;
+  fechaMin: number;
+  abreTxt: string;
+  fechaTxt: string;
+};
+export const FUNCIONAMENTO_PADRAO: Funcionamento = {
+  dias: [1, 2, 3, 4, 5],
+  abreMin: 14 * 60 + 40,
+  fechaMin: 17 * 60,
+  abreTxt: "14:40",
+  fechaTxt: "17:00",
+};
+function horaParaMinutos(v: unknown): { min: number; txt: string } | null {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? "").trim());
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return { min: h * 60 + min, txt: `${String(h).padStart(2, "0")}:${m[2]}` };
+}
+export function normalizarFuncionamento(row: any): Funcionamento {
+  const dias = Array.isArray(row?.dias)
+    ? [...new Set(row.dias.map(Number).filter((d: number) => d >= 1 && d <= 5))]
+      .sort()
+    : [];
+  const abre = horaParaMinutos(row?.hora_abertura);
+  const fecha = horaParaMinutos(row?.hora_fechamento);
+  if (!dias.length || !abre || !fecha || fecha.min <= abre.min) {
+    return FUNCIONAMENTO_PADRAO;
+  }
+  return {
+    dias,
+    abreMin: abre.min,
+    fechaMin: fecha.min,
+    abreTxt: abre.txt,
+    fechaTxt: fecha.txt,
+  };
+}
+const NOMES_DIA = [
+  "domingo",
+  "segunda-feira",
+  "terça-feira",
+  "quarta-feira",
+  "quinta-feira",
+  "sexta-feira",
+  "sábado",
+];
+function proximoDiaAberto(
+  diaSemana: number,
+  func: Funcionamento,
+): { rotulo: string; dia: number } {
+  for (let i = 1; i <= 7; i++) {
+    const d = (diaSemana + i) % 7;
+    if (func.dias.includes(d)) {
+      return { rotulo: i === 1 ? "amanhã" : `na ${NOMES_DIA[d]}`, dia: d };
+    }
+  }
+  return { rotulo: "na segunda-feira", dia: 1 };
+}
 export function lojaAberta(
   agoraMs: number,
   cfg?: { loja_aberta?: boolean; loja_abertura_manual?: boolean } | null,
+  func: Funcionamento = FUNCIONAMENTO_PADRAO,
 ): boolean {
   const { diaSemana, minutos } = lojaNow(agoraMs);
-  let aberta = diaSemana >= 1 && diaSemana <= 5 &&
-    minutos >= 14 * 60 + 40 && minutos < 17 * 60;
-  if (cfg?.loja_abertura_manual) aberta = true;
+  let aberta = func.dias.includes(diaSemana) &&
+    minutos >= func.abreMin && minutos < func.fechaMin;
+  // Abertura manual nunca abre sabado/domingo nem dia fora da
+  // configuracao do aplicativo.
+  if (cfg?.loja_abertura_manual && func.dias.includes(diaSemana)) {
+    aberta = true;
+  }
   if (cfg && cfg.loja_aberta === false && !cfg.loja_abertura_manual) {
     aberta = false;
   }
   return aberta;
 }
 
-// Aviso exato por estado do relogio (nunca mensagem errada):
-// antes das 14:40, depois das 17:00 (sexta volta segunda) e
-// sabado/domingo AVISO IMPORTANTE voltando segunda.
-export function avisoHorarioLoja(agoraMs: number = Date.now()): string {
+// Aviso exato por estado (nunca mensagem errada), pelos dias/horas
+// do aplicativo: antes de abrir, depois de fechar e dia fechado.
+export function avisoHorarioLoja(
+  agoraMs: number = Date.now(),
+  func: Funcionamento = FUNCIONAMENTO_PADRAO,
+  donoFechouHoje = false,
+): string {
   const { diaSemana, minutos } = lojaNow(agoraMs);
+  const volta = proximoDiaAberto(diaSemana, func);
+  const voltaTxt = volta.dia === 1 && volta.rotulo !== "amanhã"
+    ? "na segunda"
+    : `${volta.rotulo} às ${func.abreTxt}`;
   if (diaSemana === 0 || diaSemana === 6) {
     return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!";
   }
-  if (minutos < 14 * 60 + 40) {
-    return "Oi! Ainda não abrimos. Abrimos hoje às 14:40!";
+  if (donoFechouHoje || !func.dias.includes(diaSemana)) {
+    return `Oi! Hoje não teremos atendimento. Voltamos ${voltaTxt}!`;
   }
-  if (minutos >= 17 * 60) {
-    return diaSemana === 5
-      ? "Oi! Já fechamos hoje. Voltamos na segunda!"
-      : "Oi! Já fechamos hoje. Voltamos amanhã às 14:40!";
+  if (minutos < func.abreMin) {
+    return `Oi! Ainda não abrimos. Abrimos hoje às ${func.abreTxt}!`;
+  }
+  if (minutos >= func.fechaMin) {
+    return `Oi! Já fechamos hoje. Voltamos ${voltaTxt}!`;
   }
   return "";
+}
+export function textoHorario(func: Funcionamento): string {
+  const diasTxt = func.dias.join() === "1,2,3,4,5"
+    ? "segunda a sexta"
+    : func.dias.map((d) => NOMES_DIA[d]).join(", ");
+  return `${diasTxt}, ${func.abreTxt} às ${func.fechaTxt}. Sábado e domingo fechado`;
 }
 
 function produtoDoCodigo(produtos: Produto[], codigo: string): Produto | null {
@@ -210,12 +293,13 @@ export function validarAcoes(
   produtos: Produto[],
   carrinho: ItemCarrinho[],
   aberta: boolean,
+  func: Funcionamento = FUNCIONAMENTO_PADRAO,
 ): { acoes: Acao[]; avisos: string[]; resumo: string } {
   const acoes: Acao[] = [];
   const avisos: string[] = [];
   const lista = Array.isArray(acoesBrutas) ? acoesBrutas.slice(0, 6) : [];
-  const avisoFechada = avisoHorarioLoja() ||
-    "A loja está fechada agora (seg a sex, 14:40 às 17:00; sábado e domingo fechado).";
+  const avisoFechada = avisoHorarioLoja(Date.now(), func) ||
+    `A loja está fechada agora (${textoHorario(func)}).`;
   // Carrinho projetado = atual + adições aceitas (pra mínimo/refri).
   const projetado: ItemCarrinho[] = carrinho.map((i) => ({ ...i }));
 
@@ -334,6 +418,7 @@ function cors(origem: string | null): Record<string, string> {
 async function lerBanco(): Promise<{
   produtos: Produto[];
   cfg: { loja_aberta?: boolean; loja_abertura_manual?: boolean } | null;
+  func: Funcionamento;
 }> {
   const headers = {
     apikey: SERVICE_KEY,
@@ -344,31 +429,43 @@ async function lerBanco(): Promise<{
     if (!r.ok) return null;
     return await r.json().catch(() => null);
   };
-  const [produtos, cfgs] = await Promise.all([
+  const [produtos, cfgs, funcs] = await Promise.all([
     get(
       "produtos?select=nome,preco,disponivel,estoque,controla_estoque,ativo,is_combo&ativo=eq.true",
     ),
     get("configuracoes?select=loja_aberta,loja_abertura_manual&id=eq.1"),
+    // Dias/horas da configuracao do aplicativo (fonte unica).
+    get(
+      "delivery_funcionamento?select=dias,hora_abertura,hora_fechamento&id=eq.1",
+    ),
   ]);
   return {
     produtos: Array.isArray(produtos) ? produtos : [],
     cfg: Array.isArray(cfgs) ? (cfgs[0] ?? null) : null,
+    func: normalizarFuncionamento(
+      Array.isArray(funcs) ? (funcs[0] ?? null) : null,
+    ),
   };
 }
 
-function promptSistema(produtos: Produto[], aberta: boolean): string {
+function promptSistema(
+  produtos: Produto[],
+  aberta: boolean,
+  func: Funcionamento = FUNCIONAMENTO_PADRAO,
+  donoFechouHoje = false,
+): string {
   const catalogo = produtos.map((p) => {
     const disp = disponivel(p);
     return `- ${p.nome}: ${brl(Number(p.preco))}${disp ? "" : " (INDISPONÍVEL)"}`;
   }).join("\n") || "(catálogo indisponível)";
   return [
     "Você é o robozinho atendente da Delícia Coxi's, salgados delivery em Mucajaí (Roraima), dentro do cardápio do cliente.",
-    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp).` +
+    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário (configuração do aplicativo): ${textoHorario(func)}, sem delivery fora dele (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp).` +
     (aberta
       ? ""
       : ` Se precisar avisar que está fechada, use somente este texto exato, sem trocar o dia nem o horário: "${
-        avisoHorarioLoja() ||
-        "Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às 14:40!"
+        avisoHorarioLoja(Date.now(), func, donoFechouHoje) ||
+        `Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`
       }"`),
     "Produtos e preços reais:",
     catalogo,
@@ -852,10 +949,20 @@ async function handler(req: Request): Promise<Response> {
   }
 
   try {
-    const { produtos, cfg } = await lerBanco();
-    const aberta = lojaAberta(Date.now(), cfg);
+    const { produtos, cfg, func } = await lerBanco();
+    const aberta = lojaAberta(Date.now(), cfg, func);
+    if (!aberta) {
+      // Fechado: so o aviso exato, sem cardapio/botoes/pergunta/IA.
+      const donoFechouHoje = cfg?.loja_aberta === false &&
+        !cfg?.loja_abertura_manual;
+      return json({
+        resposta: avisoHorarioLoja(Date.now(), func, donoFechouHoje) ||
+          `Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`,
+        acoes: [],
+      });
+    }
     const ia = await askGemini(
-      promptSistema(produtos, aberta),
+      promptSistema(produtos, aberta, func),
       historico,
       mensagem,
       carrinho,
@@ -865,6 +972,7 @@ async function handler(req: Request): Promise<Response> {
       produtos,
       carrinho,
       aberta,
+      func,
     );
     const resposta = [ia.resposta, ...avisos].filter(Boolean).join(" ")
       .slice(0, 800) ||
