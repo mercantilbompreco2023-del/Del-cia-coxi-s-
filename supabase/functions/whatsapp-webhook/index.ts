@@ -1277,6 +1277,7 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- gastei VALOR de DESCRICAO (registrar despesa, ex: gastei 50 de oleo)",
     "- lucro (faturamento, despesas e lucro estimado do mes)",
     "- previsao (previsao de faturamento e producao sugerida)",
+    "- custo de produzir SALGADO (ficha tecnica, ex: quanto custa produzir uma coxinha)",
     "- hoje nao vamos abrir",
     "- vamos abrir",
     "- liga a ia",
@@ -1514,6 +1515,41 @@ async function previsaoTexto(): Promise<string> {
     `Média por dia de venda: ${brl(mediaDia)}`,
     `Projeção do mês (~26 dias de venda): ${brl(mediaDia * 26)}`,
   ].join("\n") + producao;
+}
+
+// Custo de producao pela ficha tecnica real.
+async function custoProducaoTexto(texto: string): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const { data: fichas } = await supabase.from("fichas_tecnicas")
+    .select("*").order("nome");
+  if (!fichas?.length) {
+    return "Nenhuma ficha técnica cadastrada ainda. Cadastra em Ajustes → Fichas Técnicas no aplicativo, com os custos reais, que eu passo a responder o custo de cada salgado.";
+  }
+  const alvo = fichas.find((f: any) =>
+    texto.includes(String(f.nome).toLowerCase().split(" ")[0])
+  ) ?? fichas[0];
+  const { data: ings } = await supabase.from("ficha_tecnica_ingredientes")
+    .select("*").eq("ficha_id", alvo.id);
+  const custoIng = (i: any) =>
+    Number(i.qtd_embalagem) > 0
+      ? Number(i.preco_embalagem) / Number(i.qtd_embalagem) * Number(i.quantidade)
+      : 0;
+  const total = (ings ?? []).reduce((a: number, i: any) => a + custoIng(i), 0);
+  const unit = Number(alvo.rendimento) > 0 ? total / Number(alvo.rendimento) : 0;
+  const qtdMatch = texto.match(/(\d+)\s*(unidades|salgados|coxinhas)?/);
+  const qtd = qtdMatch ? Number(qtdMatch[1]) : 100;
+  const linhas = (ings ?? []).map((i: any) =>
+    `• ${i.nome}: ${brl(custoIng(i))}`
+  );
+  return [
+    `🧾 ${alvo.nome} — custo pela ficha técnica`,
+    ...linhas,
+    `Custo da receita (${alvo.rendimento} un.): ${brl(total)}`,
+    `Custo por unidade: ${brl(unit)}`,
+    `Produzir ${qtd}: ${brl(unit * qtd)}`,
+    `Margem delivery (${brl(Number(alvo.preco_delivery))}): ${Number(alvo.preco_delivery) > 0 ? ((Number(alvo.preco_delivery) - unit) / Number(alvo.preco_delivery) * 100).toFixed(1) : 0}%`,
+    `Margem lanchonete (${brl(Number(alvo.preco_lanchonete))}): ${Number(alvo.preco_lanchonete) > 0 ? ((Number(alvo.preco_lanchonete) - unit) / Number(alvo.preco_lanchonete) * 100).toFixed(1) : 0}%`,
+  ].join("\n");
 }
 
 // Encomenda de lanchonete avisada pelo dono: "15 coxinha e 10 apolo pra
@@ -1776,6 +1812,8 @@ async function executarComandoDono(
     resposta = await relatorioTexto(7, "últimos 7 dias");
   } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
     resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/custo.*(produz|coxinha|risole|enroladinho|apolo|carne|salgado)|quanto custa produzir|ficha tecnica|margem/.test(t)) {
+    resposta = await custoProducaoTexto(t);
   } else if (/previsao|quanto vou vender|producao sugerida|quanto produzir/.test(t)) {
     resposta = await previsaoTexto();
   } else if (/^(gastei|despesa|comprei|paguei)\s/.test(t)) {
