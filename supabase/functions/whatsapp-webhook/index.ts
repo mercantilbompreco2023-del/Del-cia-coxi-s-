@@ -1273,6 +1273,7 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- relatorio da semana",
     "- relatorio do mes",
     "- pedido NUMERO (consultar um pedido pelo numero)",
+    "- faturamento (acumulado do ano e referencia do teto MEI)",
     "- hoje nao vamos abrir",
     "- vamos abrir",
     "- liga a ia",
@@ -1386,6 +1387,41 @@ async function pedidoNumeroTexto(numero: number): Promise<string> {
     ...linhas,
     `Total: ${brl(Number(p.total))} | Pago: ${brl(Number(p.valor_pago))} | Falta: ${brl(Math.max(0, falta))}`,
     `Pagamento: ${p.forma_pagamento ?? ""} | Status: ${p.status} | ${p.modalidade ?? ""}`,
+  ].join("\n");
+}
+
+// Controle de faturamento e limite (ele ainda nao tem MEI).
+async function faturamentoTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const agora = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const ano = agora.getUTCFullYear();
+  const mes = agora.getUTCMonth();
+  const { data: pedidos } = await supabase
+    .from("pedidos")
+    .select("total, created_at")
+    .gte("created_at", `${ano}-01-01T04:00:00Z`)
+    .neq("status", "cancelado");
+  const lista = pedidos ?? [];
+  const doMes = lista.filter((p: any) =>
+    new Date(new Date(p.created_at).getTime() - 4 * 60 * 60 * 1000)
+      .getUTCMonth() === mes
+  );
+  const soma = (arr: any[]) => arr.reduce((a, p) => a + Number(p.total), 0);
+  const anoTotal = soma(lista);
+  const limites: Record<number, number> = { 2026: 81000, 2027: 110000 };
+  const limite = limites[ano] ?? 140000;
+  const pct = limite ? (anoTotal / limite) * 100 : 0;
+  const meses = mes + 1;
+  const media = anoTotal / meses;
+  const projecao = media * 12;
+  return [
+    `💰 Faturamento registrado no sistema`,
+    `Este mês: ${brl(soma(doMes))}`,
+    `Acumulado em ${ano}: ${brl(anoTotal)}`,
+    `Referência do teto MEI ${ano}: ${brl(limite)} — você está em ${pct.toFixed(1)}% dele (faltam ${brl(Math.max(0, limite - anoTotal))})`,
+    `Média mensal: ${brl(media)} | nesse ritmo, ano fecha em ~${brl(projecao)}`,
+    `Você ainda não tem MEI: esse teto é só referência de controle, não é limite legal pra você hoje. Quando abrir o MEI, me avisa que ativo o acompanhamento oficial.`,
+    `Fonte dos limites: LC 238/2026 (2026 R$ 81 mil, 2027 R$ 110 mil, 2028 R$ 140 mil).`,
   ].join("\n");
 }
 
@@ -1649,6 +1685,8 @@ async function executarComandoDono(
     resposta = await relatorioTexto(7, "últimos 7 dias");
   } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
     resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/faturamento|limite.*mei|teto.*mei|quanto faturei/.test(t)) {
+    resposta = await faturamentoTexto();
   } else if (/^(pedido|encomenda)\s*#?\s*(\d+)$/.test(t)) {
     resposta = await pedidoNumeroTexto(Number(t.match(/(\d+)$/)![1]));
   } else {
