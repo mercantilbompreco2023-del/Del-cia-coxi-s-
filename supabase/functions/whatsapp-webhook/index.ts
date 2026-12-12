@@ -1345,6 +1345,59 @@ async function registrarEncomendaDono(t: string): Promise<string | null> {
   }. Já está no painel.`;
 }
 
+// Atualizar pagamento da encomenda mais recente da lanchonete:
+// "no pedido da Fatinha atualiza pagamento Pix" (comando do dono).
+async function atualizarPagamentoDono(t: string): Promise<string | null> {
+  if (!supabase) return null;
+  if (!/atualiza|atualizar|baixa|pagou|pagamento/.test(t)) return null;
+  const cliKey = Object.keys(LANCHONETES).find((k) => t.includes(k));
+  if (!cliKey) return null;
+  const forma = /pix/.test(t)
+    ? "pix"
+    : /dinheiro/.test(t)
+    ? "dinheiro"
+    : /pendente|fiado|depois/.test(t)
+    ? "fiado"
+    : null;
+  if (!forma) return null;
+  const cli = LANCHONETES[cliKey];
+  const { data: pedido } = await supabase
+    .from("pedidos")
+    .select("id, numero, total, valor_pago, forma_pagamento, status, cliente_id")
+    .eq("tipo", "encomenda")
+    .eq("telefone", cli.telefone)
+    .neq("status", "cancelado")
+    .order("numero", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!pedido) return `Não achei encomenda da ${cli.nome} no painel.`;
+  const total = Number(pedido.total);
+  const pagoAntes = Number(pedido.valor_pago ?? 0);
+  if (forma !== "fiado" && pagoAntes >= total &&
+    pedido.forma_pagamento === forma) {
+    return `✅ A encomenda #${pedido.numero} da ${cli.nome} já está paga no ${forma}: ${brl(total)}. Nada mudou.`;
+  }
+  const novoPago = forma === "fiado" ? 0 : total;
+  const { error } = await supabase.from("pedidos")
+    .update({ forma_pagamento: forma, valor_pago: novoPago })
+    .eq("id", pedido.id);
+  if (error) {
+    return `Não consegui atualizar o pagamento da #${pedido.numero}: ${error.message}`;
+  }
+  if (forma !== "fiado" && total - pagoAntes > 0) {
+    await supabase.from("pagamentos").insert({
+      pedido_id: pedido.id,
+      cliente_id: pedido.cliente_id ?? null,
+      valor: total - pagoAntes,
+      forma,
+      tipo: "recebimento",
+    });
+  }
+  return forma === "fiado"
+    ? `✅ Encomenda #${pedido.numero} da ${cli.nome}: pagamento atualizado pra pendente, total ${brl(total)}.`
+    : `✅ Encomenda #${pedido.numero} da ${cli.nome}: pagamento atualizado pra ${forma}, ${brl(total)} pago. Falta R$ 0,00.`;
+}
+
 // Executa um comando do dono (mesma logica pro numero pessoal e pro
 // echo do aplicativo). Retorna a resposta e o marcador pro log, ou
 // null se o texto nao for comando conhecido.
@@ -1399,7 +1452,8 @@ async function executarComandoDono(
   } else if (/fechamento|caixa de hoje|quanto vendeu/.test(t)) {
     resposta = await fechamentoHoje();
   } else {
-    resposta = await registrarEncomendaDono(t) ?? "";
+    resposta = await atualizarPagamentoDono(t) ??
+      await registrarEncomendaDono(t) ?? "";
   }
   return resposta ? { resposta, erro: "comando_dono" } : null;
 }
