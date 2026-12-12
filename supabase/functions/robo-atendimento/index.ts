@@ -128,6 +128,25 @@ export function lojaAberta(
   return aberta;
 }
 
+// Aviso exato por estado do relogio (nunca mensagem errada):
+// antes das 14:40, depois das 17:00 (sexta volta segunda) e
+// sabado/domingo AVISO IMPORTANTE voltando segunda.
+export function avisoHorarioLoja(agoraMs: number = Date.now()): string {
+  const { diaSemana, minutos } = lojaNow(agoraMs);
+  if (diaSemana === 0 || diaSemana === 6) {
+    return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!";
+  }
+  if (minutos < 14 * 60 + 40) {
+    return "Oi! Ainda não abrimos. Abrimos hoje às 14:40!";
+  }
+  if (minutos >= 17 * 60) {
+    return diaSemana === 5
+      ? "Oi! Já fechamos hoje. Voltamos na segunda!"
+      : "Oi! Já fechamos hoje. Voltamos amanhã às 14:40!";
+  }
+  return "";
+}
+
 function produtoDoCodigo(produtos: Produto[], codigo: string): Produto | null {
   const combo = COMBO_INFO[codigo];
   if (combo) {
@@ -195,10 +214,8 @@ export function validarAcoes(
   const acoes: Acao[] = [];
   const avisos: string[] = [];
   const lista = Array.isArray(acoesBrutas) ? acoesBrutas.slice(0, 6) : [];
-  const fimDeSemana = [0, 6].includes(lojaNow().diaSemana);
-  const avisoFechada = fimDeSemana
-    ? "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!"
-    : "A loja está fechada agora (seg a sex, 14:40 às 17:00; sábado e domingo fechado).";
+  const avisoFechada = avisoHorarioLoja() ||
+    "A loja está fechada agora (seg a sex, 14:40 às 17:00; sábado e domingo fechado).";
   // Carrinho projetado = atual + adições aceitas (pra mínimo/refri).
   const projetado: ItemCarrinho[] = carrinho.map((i) => ({ ...i }));
 
@@ -346,7 +363,13 @@ function promptSistema(produtos: Produto[], aberta: boolean): string {
   }).join("\n") || "(catálogo indisponível)";
   return [
     "Você é o robozinho atendente da Delícia Coxi's, salgados delivery em Mucajaí (Roraima), dentro do cardápio do cliente.",
-    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp). No fim de semana, o aviso ao cliente é somente este texto exato: "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!" (sem horário e sem oferecer agendar).`,
+    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp).` +
+    (aberta
+      ? ""
+      : ` Se precisar avisar que está fechada, use somente este texto exato, sem trocar o dia nem o horário: "${
+        avisoHorarioLoja() ||
+        "Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às 14:40!"
+      }"`),
     "Produtos e preços reais:",
     catalogo,
     "Regras:",
