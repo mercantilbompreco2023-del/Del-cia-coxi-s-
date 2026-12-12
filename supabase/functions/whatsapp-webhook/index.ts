@@ -1203,6 +1203,107 @@ async function fechamentoHoje(): Promise<string> {
   ].join("\n");
 }
 
+// Consulta do dono: quem esta devendo (encomendas pendentes).
+async function pendentesTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const { data } = await supabase
+    .from("pedidos")
+    .select("numero, cliente_nome, total, valor_pago, status")
+    .eq("tipo", "encomenda")
+    .neq("status", "cancelado")
+    .order("numero", { ascending: true })
+    .limit(100);
+  const devendo = (data ?? []).filter((p: any) =>
+    Number(p.total) - Number(p.valor_pago) > 0.01
+  );
+  if (!devendo.length) return "✅ Nenhuma encomenda pendente. Tudo pago!";
+  const linhas = devendo.map((p: any) =>
+    `• #${p.numero} ${p.cliente_nome ?? ""}: falta ${
+      brl(Number(p.total) - Number(p.valor_pago))
+    } de ${brl(Number(p.total))}`
+  );
+  const totalFalta = devendo.reduce(
+    (a: number, p: any) => a + Number(p.total) - Number(p.valor_pago),
+    0,
+  );
+  return `🧾 Encomendas pendentes:\n${linhas.join("\n")}\nTotal pendente: ${brl(totalFalta)}`;
+}
+
+// Consulta do dono: pedidos e encomendas de hoje.
+async function pedidosHojeTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const shifted = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const inicio = new Date(Date.UTC(
+    shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), 4, 0, 0,
+  )).toISOString();
+  const { data } = await supabase
+    .from("pedidos")
+    .select("numero, tipo, cliente_nome, total, valor_pago, forma_pagamento, status")
+    .gte("created_at", inicio)
+    .neq("status", "cancelado")
+    .order("numero", { ascending: true });
+  if (!data?.length) return "Hoje ainda nao entrou pedido nem encomenda.";
+  const linhas = data.map((p: any) =>
+    `• #${p.numero} ${p.tipo === "encomenda" ? "encomenda" : "delivery"} ${
+      p.cliente_nome ?? ""
+    }: ${brl(Number(p.total))}, ${p.forma_pagamento ?? ""}, ${p.status}${
+      Number(p.total) - Number(p.valor_pago) > 0.01
+        ? `, falta ${brl(Number(p.total) - Number(p.valor_pago))}`
+        : ", pago"
+    }`
+  );
+  return `🛎️ Hoje:\n${linhas.join("\n")}`;
+}
+
+// Cerebro: comando do dono em linguagem livre que as regras nao
+// reconheceram vai pra IA traduzir pra um comando conhecido, e quem
+// executa e o codigo validado (a IA nao mexe no banco direto).
+async function traduzirComandoDono(text: string): Promise<string | null> {
+  if (!GEMINI_API_KEY) return null;
+  const prompt = [
+    "Voce traduz comandos do dono da Delicia Coxi's (salgados delivery e encomendas de lanchonete) para UM comando canonico da lista. Responda SOMENTE o comando canonico, sem explicacao. Se nao for nenhum, responda: DESCONHECIDO",
+    "Comandos canonicos:",
+    "- estoque",
+    "- fechamento",
+    "- pendentes (quem esta devendo / encomendas pendentes)",
+    "- pedidos de hoje",
+    "- hoje nao vamos abrir",
+    "- vamos abrir",
+    "- liga a ia",
+    "- desliga a ia",
+    "- produzi N sabor (sabor: coxinha, risole, enroladinho, apolo, carne)",
+    "- perdi N sabor",
+    "- monta pedido CLIENTE, N sabor, N sabor, pagamento pix|dinheiro|pendente (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha; encomenda de lanchonete)",
+    "- no pedido do CLIENTE atualiza pagamento pix|dinheiro|pendente",
+    "Entenda erros de portugues, abreviacoes e numeros por extenso (dez = 10). Nao invente quantidade, sabor, cliente nem pagamento que ele nao disse: se faltar dado essencial, responda DESCONHECIDO.",
+    `Comando do dono: "${text}"`,
+  ].join("\n");
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0, maxOutputTokens: 120 },
+        }),
+      },
+    );
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok) return null;
+    const parts = result?.candidates?.[0]?.content?.parts ?? [];
+    const out = parts.map((p: any) => String(p.text ?? "")).join("").trim();
+    if (!out || /DESCONHECIDO/i.test(out)) return null;
+    return out.split("\n")[0].trim();
+  } catch {
+    return null;
+  }
+}
+
 // Encomenda de lanchonete avisada pelo dono: "15 coxinha e 10 apolo pra
 // Pamonharia, pagamento depois". Domingo e so encomenda (sem delivery);
 // quem avisa e o dono, a atendente registra no painel a R$ 4,00 o salgado,
@@ -1403,6 +1504,7 @@ async function atualizarPagamentoDono(t: string): Promise<string | null> {
 // null se o texto nao for comando conhecido.
 async function executarComandoDono(
   text: string,
+  jaTraduziu = false,
 ): Promise<{ resposta: string; erro: string } | null> {
   const cmdIa = comandoIa(text);
   if (cmdIa) {
@@ -1451,11 +1553,22 @@ async function executarComandoDono(
     resposta = await estoqueTexto();
   } else if (/fechamento|caixa de hoje|quanto vendeu/.test(t)) {
     resposta = await fechamentoHoje();
+  } else if (/pendente|devendo|quem deve/.test(t) &&
+    !/pagamento|atualiza|monta|pedido d/.test(t)) {
+    resposta = await pendentesTexto();
+  } else if (/pedidos de hoje|encomendas de hoje|o que entrou hoje/.test(t)) {
+    resposta = await pedidosHojeTexto();
   } else {
     resposta = await atualizarPagamentoDono(t) ??
       await registrarEncomendaDono(t) ?? "";
   }
-  return resposta ? { resposta, erro: "comando_dono" } : null;
+  if (resposta) return { resposta, erro: "comando_dono" };
+  // Cerebro: linguagem livre -> IA traduz -> codigo executa validado.
+  if (!jaTraduziu) {
+    const canonico = await traduzirComandoDono(text);
+    if (canonico) return await executarComandoDono(canonico, true);
+  }
+  return null;
 }
 
 // Echo do aplicativo so vira comando se comecar com "Robozinho".
