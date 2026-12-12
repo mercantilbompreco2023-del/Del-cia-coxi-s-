@@ -592,6 +592,116 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
   return json({ enviado: true });
 }
 
+
+// Mensagem pra cliente comandada pelo dono no painel/companhia.
+// So sai com confirmar:true (o dono tocou "Enviar agora" na tela),
+// login admin, um cliente por vez (nunca disparo em massa),
+// lanchonete so com lanchonete_comando_dono, janela de 24h do
+// WhatsApp oficial e dedupe de reenvio identico em 2 minutos.
+async function mensagemCliente(body: any, req: Request): Promise<Response> {
+  const origem = req.headers.get("origin");
+  const headers = { ...cors(origem), "Content-Type": "application/json" };
+  const json = (d: unknown, st = 200) =>
+    new Response(JSON.stringify(d), { status: st, headers });
+  const auth = req.headers.get("authorization") ?? "";
+  const token = auth.replace(/^Bearer\s+/i, "");
+  if (!token || token.length < 40) return json({ erro: "sem-login" }, 401);
+  const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${token}` },
+  }).catch(() => null);
+  if (!u || !u.ok) return json({ erro: "sem-login" }, 401);
+  const user = await u.json().catch(() => null);
+  const rest = async (path: string, init?: RequestInit) => {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      ...init,
+      headers: {
+        apikey: SERVICE_KEY,
+        Authorization: `Bearer ${SERVICE_KEY}`,
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    }).catch(() => null);
+    if (!r) return null;
+    return { ok: r.ok, data: await r.json().catch(() => null) };
+  };
+  const roles = await rest(
+    `user_roles?select=role&user_id=eq.${user?.id}&role=eq.admin`,
+  );
+  if (!roles?.ok || !Array.isArray(roles.data) || !roles.data.length) {
+    return json({ erro: "sem-permissao" }, 403);
+  }
+  const mc = body.mensagem_cliente ?? {};
+  if (mc.confirmar !== true) {
+    return json({ enviado: false, motivo: "sem confirmacao do dono" });
+  }
+  let fone = String(mc.telefone ?? "").replace(/\D/g, "");
+  if (fone.length === 11) fone = "55" + fone;
+  const texto = String(mc.texto ?? "").trim().slice(0, 500);
+  if (fone.length < 12 || fone.length > 13 || !texto) {
+    return json({ enviado: false, motivo: "telefone ou texto invalido" });
+  }
+  if (LANCHONETES.includes(fone) && mc.lanchonete_comando_dono !== true) {
+    return json({ enviado: false, motivo: "lanchonete sem comando do dono" });
+  }
+  const ignorado = await rest(
+    `whatsapp_contatos_ignorados?select=telefone&telefone=eq.${fone}`,
+  );
+  if (Array.isArray(ignorado?.data) && ignorado.data.length && !mc.pedido_id) {
+    return json({ enviado: false, motivo: "contato pessoal" });
+  }
+  const desde24 = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const evs = await rest(
+    `whatsapp_eventos?select=erro,recebido_em,tipo_mensagem,texto&telefone=eq.${fone}&recebido_em=gte.${desde24}&order=recebido_em.desc&limit=50`,
+  );
+  const lista = Array.isArray(evs?.data) ? evs.data : [];
+  const falou = lista.some((e: any) =>
+    e.tipo_mensagem &&
+    e.tipo_mensagem !== "aviso_status" &&
+    e.tipo_mensagem !== "mensagem_dono"
+  );
+  if (!falou) return json({ enviado: false, motivo: "fora da janela de 24h" });
+  const repetida = lista.some((e: any) =>
+    e.tipo_mensagem === "mensagem_dono" && e.texto === texto &&
+    Date.now() - new Date(e.recebido_em).getTime() < 2 * 60 * 1000
+  );
+  if (repetida) return json({ enviado: false, motivo: "mensagem repetida agora ha pouco" });
+  if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
+    return json({ enviado: false, motivo: "whatsapp nao configurado" }, 503);
+  }
+  const r = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${WA_ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: fone,
+        type: "text",
+        text: { preview_url: false, body: texto },
+      }),
+    },
+  ).catch(() => null);
+  if (!r || !r.ok) return json({ enviado: false, motivo: "falha no envio" }, 502);
+  const resp: any = await r.json().catch(() => null);
+  const messageId = resp?.messages?.[0]?.id ?? null;
+  await rest("whatsapp_eventos", {
+    method: "POST",
+    body: JSON.stringify({
+      telefone: fone,
+      tipo_mensagem: "mensagem_dono",
+      texto,
+      erro: null,
+      payload: { reply: texto, message_id: messageId, pedido_id: mc.pedido_id ?? null },
+      recebido_em: new Date().toISOString(),
+    }),
+  });
+  return json({ enviado: true, message_id: messageId });
+}
+
 async function handler(req: Request): Promise<Response> {
   const origem = req.headers.get("origin");
   const headers = { ...cors(origem), "Content-Type": "application/json" };
@@ -612,6 +722,7 @@ async function handler(req: Request): Promise<Response> {
     return json({ erro: "json" }, 400);
   }
   if (body?.aviso_status) return await avisoStatus(body, req);
+  if (body?.mensagem_cliente) return await mensagemCliente(body, req);
   // Visao Inteligente do ADM (Delicia AI 2.0): exige login do dono
   // (JWT de usuario), analisa a foto no Gemini e NUNCA confirma
   // pagamento so pela foto. Nao escreve no banco.
