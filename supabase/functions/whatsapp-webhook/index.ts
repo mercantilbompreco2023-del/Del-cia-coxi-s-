@@ -844,7 +844,7 @@ function systemPrompt(contexto: string): string {
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
-    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente: 'Oi, [nome]! Estamos fechados hoje. Voltamos na segunda. Desde ja, DELICIA COXI'S SALGADOS' (sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
+    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\" (sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
     "Como montar o pedido pelo chat (Etapa 3):",
     "- Colete, perguntando uma coisa de cada vez e sem repetir o que o cliente ja disse: (1) itens e sabores de cada combo/Especial (a soma dos sabores tem que bater com a quantidade de salgados do combo); (2) nome; (3) endereco completo: rua, numero, bairro e ponto de referencia; (4) pagamento: Pix ou dinheiro (se dinheiro, troco para quanto).",
@@ -1007,7 +1007,7 @@ async function avisouFechadaHoje(phone: string): Promise<boolean> {
     .not("payload->reply", "is", null)
     .limit(20);
   return (data ?? []).some((r: any) =>
-    /fechad/i.test(String(r.payload?.reply ?? ""))
+    /fechad|HOJE NÃO TEREMOS ATENDIMENTO|AVISO IMPORTANTE/i.test(String(r.payload?.reply ?? ""))
   );
 }
 
@@ -2292,11 +2292,12 @@ Deno.serve(async (req) => {
         }
         const agora = lojaNow();
         const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
-        // Fim de semana (regra do dono 2026-12-12): aviso exato, sem
-        // horario e sem oferecer agendar.
+        const ola = primeiroNome ? `Olá, ${primeiroNome}!` : "Olá!";
+        // Fim de semana (texto ditado pelo dono 2026-12-12): aviso
+        // exato, sem horario e sem oferecer agendar.
         let aviso: string;
         if (agora.diaSemana === 6 || agora.diaSemana === 0) {
-          aviso = `${oi} Estamos fechados hoje. Voltamos na segunda. Desde já, DELÍCIA COXI'S SALGADOS`;
+          aviso = `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!`;
         } else {
           let volta = "Voltamos no próximo dia de funcionamento às 14:40!";
           if (contexto.donoFechouHoje && agora.diaSemana === 5) {
