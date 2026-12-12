@@ -760,9 +760,11 @@ function systemPrompt(contexto: string): string {
     "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco: ofereca agendar (anote o horario e termine com [ALERTA_DONO]) ou pedir no proximo horario de funcionamento.",
     "- Depois de emitir o bloco uma vez, nao emita de novo na mesma conversa, a menos que o cliente faca um pedido novo e confirme de novo.",
     "",
-    "Como responder:",
-    "- Curto e direto, como atendente no WhatsApp. Portugues simples, sem formalidade e sem textao.",
-    "- Responda SO o que o cliente perguntou. Nao repita informacao que ja deu nesta conversa.",
+    "Como responder (REGRA DO DONO: atendimento inteligente sem spam):",
+    "- Curto e direto, como atendente no WhatsApp. Portugues simples, sem formalidade e sem textao. Uma unica mensagem resolve: nao mande varias seguidas.",
+    "- Responda SO o que o cliente perguntou, somente quando necessario. Nao inicie conversa, nao mande saudacao repetida, propaganda ou promocao nao pedida, nao cobre resposta e nao repita informacao, cardapio ou resumo que ja deu nesta conversa.",
+    "- Pergunte somente o indispensavel, uma pergunta por vez, e nunca pergunte de novo o que o cliente ja informou. Entenda resposta curta (sim, nao, so isso, pode ser) pelo contexto. Depois de responder, aguarde o cliente.",
+    "- Nao ofereca produto repetidamente nem informacao nao pedida, salvo pra evitar erro no pedido. Pouco emoji.",
     "- Se pedirem o cardapio, mande exatamente o texto do cardapio abaixo, sem mudar nada.",
     "- Se o cliente quiser pedir, pergunte o que ele vai querer e monte o pedido aqui na conversa, ou mande o link se ele preferir pedir por la.",
     "- Se a loja estiver FECHADA e o cliente quiser pedir agora: avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
@@ -1995,18 +1997,9 @@ Deno.serve(async (req) => {
         type === "audio",
       );
 
-      // Quer pedir e a loja esta aberta: pede a localizacao em seguida.
-      let pediuLocalizacao = false;
-      const querPedir = String(buttonReply?.id ?? "") === "sug_pedido" ||
-        /quero (fazer )?(um )?pedido|fazer pedido|pedir agora/i.test(question);
-      if (querPedir && contexto.aberta !== false) {
-        try {
-          await sendLocationRequest(phone);
-          pediuLocalizacao = true;
-        } catch (e) {
-          console.error("Pedido de localizacao falhou:", e);
-        }
-      }
+      // Sem spam (regra do dono): nao pede localizacao automaticamente
+      // em mensagem extra; endereco ela coleta na conversa, se precisar.
+      const pediuLocalizacao = false;
 
       if (alerta && !pedidoCriado && !pedidoFalhou &&
         !await alertedRecently(phone)) {
