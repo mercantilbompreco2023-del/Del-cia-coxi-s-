@@ -759,7 +759,7 @@ async function lojaContexto(
   let produtosTxt = "(catalogo indisponivel no momento)";
   let aberta: boolean | null = null;
   let donoFechouHoje = false;
-  let horarioTxt = "segunda a sabado, das 14:40 as 17:00; domingo fechado";
+  let horarioTxt = "segunda a sexta, das 14:40 as 17:00; sabado e domingo fechado";
 
   if (supabase) {
     const { data: produtos } = await supabase
@@ -791,13 +791,15 @@ async function lojaContexto(
     if (func) {
       const [ah, am] = String(func.abertura).split(":").map(Number);
       const [fh, fm] = String(func.fechamento).split(":").map(Number);
-      const dias: number[] = Array.isArray(func.dias) ? func.dias : [1, 2, 3, 4, 5, 6];
-      aberta = dias.includes(now.diaSemana) &&
+      const dias: number[] = Array.isArray(func.dias) ? func.dias : [1, 2, 3, 4, 5];
+      // Regra do dono 2026-12-12: sabado e domingo nao funcionamos.
+      aberta = now.diaSemana >= 1 && now.diaSemana <= 5 &&
+        dias.includes(now.diaSemana) &&
         now.minutos >= ah * 60 + am && now.minutos < fh * 60 + fm;
       horarioTxt =
-        `segunda a sabado, das ${String(func.abertura).slice(0, 5)} as ${
+        `segunda a sexta, das ${String(func.abertura).slice(0, 5)} as ${
           String(func.fechamento).slice(0, 5)
-        }; domingo fechado`;
+        }; sabado e domingo fechado`;
     }
     if (cfg?.loja_abertura_manual) aberta = true;
     if (cfg && cfg.loja_aberta === false && !cfg.loja_abertura_manual) {
@@ -818,7 +820,7 @@ async function lojaContexto(
     }.`,
     `Horario de funcionamento: ${horarioTxt}.` +
     (donoFechouHoje
-      ? " HOJE a loja NAO abre (decisao do dono): avise o cliente que hoje nao abrimos e que voltamos no proximo dia de funcionamento, as 14:40. Ofereca agendar."
+      ? " HOJE a loja NAO abre (decisao do dono): avise o cliente que hoje nao abrimos e que voltamos no proximo dia de funcionamento. Nao ofereca agendar no aviso de loja fechada."
       : ""),
     `Produtos e precos reais do banco:\n${produtosTxt}`,
     primeiroNome
@@ -842,7 +844,7 @@ function systemPrompt(contexto: string): string {
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
-    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Domingo e somente encomenda de lanchonete (sem delivery): nao aceite pedido de delivery no domingo e nao misture com o cardapio delivery de R$ 6,00. Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
+    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente: 'Oi, [nome]! A Delicia Coxi's esta fechado hoje. Voltamos na segunda!' (sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
     "Como montar o pedido pelo chat (Etapa 3):",
     "- Colete, perguntando uma coisa de cada vez e sem repetir o que o cliente ja disse: (1) itens e sabores de cada combo/Especial (a soma dos sabores tem que bater com a quantidade de salgados do combo); (2) nome; (3) endereco completo: rua, numero, bairro e ponto de referencia; (4) pagamento: Pix ou dinheiro (se dinheiro, troco para quanto).",
@@ -852,7 +854,7 @@ function systemPrompt(contexto: string): string {
     '[PEDIDO]{"nome":"Nome do cliente","rua":"Rua X","numero":"123","bairro":"Centro","referencia":"perto de...","pagamento":"pix","troco_para":null,"itens":[{"codigo":"combo01","qtd":1,"sabores":{"coxinha":2,"risole":2}}],"obs":""}[/PEDIDO]',
     "- Codigos dos itens: coxinha, risole, enroladinho, apolo (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
     "- Nunca invente dado que o cliente nao deu. Se faltar alguma informacao, pergunte em vez de montar o bloco.",
-    "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco: ofereca agendar (anote o horario e termine com [ALERTA_DONO]) ou pedir no proximo horario de funcionamento.",
+    "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco. No sabado e no domingo responda somente o aviso de fechado acima, sem oferecer agendar (so anote agendamento se o cliente pedir com horario certo, terminando com [ALERTA_DONO]). Nos outros dias, ofereca agendar ou pedir no proximo horario de funcionamento.",
     "- Depois de emitir o bloco uma vez, nao emita de novo na mesma conversa, a menos que o cliente faca um pedido novo e confirme de novo.",
     "",
     "Como responder (REGRA DO DONO: atendimento inteligente sem spam):",
@@ -862,7 +864,7 @@ function systemPrompt(contexto: string): string {
     "- Nao ofereca produto repetidamente nem informacao nao pedida, salvo pra evitar erro no pedido. Pouco emoji.",
     "- Se pedirem o cardapio, mande exatamente o texto do cardapio abaixo, sem mudar nada.",
     "- Se o cliente quiser pedir, pergunte o que ele vai querer e monte o pedido aqui na conversa, ou mande o link se ele preferir pedir por la.",
-    "- Se a loja estiver FECHADA e o cliente quiser pedir agora: avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
+    "- Se a loja estiver FECHADA e o cliente quiser pedir agora: no sabado e no domingo responda somente o aviso de fechado acima. Nos outros dias avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
     "- Pedido agendado com horario certo e aceito mesmo fora do horario: confirme que anotou o horario, diga que o dono confirma e termine a resposta com [ALERTA_DONO].",
     "- Use somente os precos e a disponibilidade dos dados acima. Nunca invente preco, estoque, prazo ou desconto.",
     "- Chame o cliente pelo primeiro nome de vez em quando, sem exagerar.",
@@ -1874,7 +1876,7 @@ async function executarComandoDono(
     }
     return {
       resposta: cmd === "fechar"
-        ? "🔒 Fechado! Hoje a loja não abre. Vou avisar os clientes e oferecer agendar. Amanhã volta ao horário normal sozinha. Pra reabrir hoje, manda: vamos abrir"
+        ? "🔒 Fechado! Hoje a loja não abre. Vou avisar os clientes que esta fechado. Amanhã volta ao horário normal sozinha. Pra reabrir hoje, manda: vamos abrir"
         : "🔓 Aberto! Loja funcionando agora. Vou atender os clientes normalmente. Pra fechar, manda: hoje não vamos abrir",
       erro: cmd === "fechar" ? "dono_fechou" : "dono_abriu",
     };
@@ -2289,19 +2291,27 @@ Deno.serve(async (req) => {
           continue;
         }
         const agora = lojaNow();
-        let volta = "Voltamos no próximo dia de funcionamento às 14:40!";
-        if (contexto.donoFechouHoje || agora.diaSemana === 6 ||
-          agora.diaSemana === 0) {
-          volta = "Voltamos segunda-feira às 14:40!";
-        } else if (agora.minutos < 14 * 60 + 40) {
-          volta = "Abrimos hoje às 14:40!";
-        } else if (agora.diaSemana === 5) {
-          volta = "Voltamos amanhã, sábado, às 14:40!";
-        } else {
-          volta = "Voltamos amanhã às 14:40!";
-        }
         const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
-        const aviso = `${oi} A Delícia Coxi's está fechada agora. ${volta}`;
+        // Fim de semana (regra do dono 2026-12-12): aviso exato, sem
+        // horario e sem oferecer agendar.
+        let aviso: string;
+        if (agora.diaSemana === 6 || agora.diaSemana === 0) {
+          aviso = `${oi} A Delícia Coxi's está fechado hoje. Voltamos na segunda!`;
+        } else {
+          let volta = "Voltamos no próximo dia de funcionamento às 14:40!";
+          if (contexto.donoFechouHoje && agora.diaSemana === 5) {
+            volta = "Voltamos na segunda!";
+          } else if (contexto.donoFechouHoje) {
+            volta = "Voltamos amanhã às 14:40!";
+          } else if (agora.minutos < 14 * 60 + 40) {
+            volta = "Abrimos hoje às 14:40!";
+          } else if (agora.diaSemana === 5) {
+            volta = "Voltamos na segunda!";
+          } else {
+            volta = "Voltamos amanhã às 14:40!";
+          }
+          aviso = `${oi} A Delícia Coxi's está fechada agora. ${volta}`;
+        }
         await sendWhatsAppText(phone, aviso);
         await supabase.from("whatsapp_eventos")
           .update({
@@ -2323,7 +2333,7 @@ Deno.serve(async (req) => {
         await repliesToday(phone) === 0) {
         const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
         const body = contexto.aberta === false
-          ? `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Agora estamos fechados — funcionamos de segunda a sábado, das 14:40 às 17:00. Posso ajudar?`
+          ? `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Agora estamos fechados — funcionamos de segunda a sexta, das 14:40 às 17:00; sábado e domingo fechado. Posso ajudar?`
           : `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Como posso ajudar?`;
         await sendWhatsAppButtons(phone, body);
         await supabase.from("whatsapp_eventos")

@@ -119,7 +119,7 @@ export function lojaAberta(
   cfg?: { loja_aberta?: boolean; loja_abertura_manual?: boolean } | null,
 ): boolean {
   const { diaSemana, minutos } = lojaNow(agoraMs);
-  let aberta = diaSemana >= 1 && diaSemana <= 6 &&
+  let aberta = diaSemana >= 1 && diaSemana <= 5 &&
     minutos >= 14 * 60 + 40 && minutos < 17 * 60;
   if (cfg?.loja_abertura_manual) aberta = true;
   if (cfg && cfg.loja_aberta === false && !cfg.loja_abertura_manual) {
@@ -195,6 +195,10 @@ export function validarAcoes(
   const acoes: Acao[] = [];
   const avisos: string[] = [];
   const lista = Array.isArray(acoesBrutas) ? acoesBrutas.slice(0, 6) : [];
+  const fimDeSemana = [0, 6].includes(lojaNow().diaSemana);
+  const avisoFechada = fimDeSemana
+    ? "Oi! A Delícia Coxi's está fechado hoje. Voltamos na segunda!"
+    : "A loja está fechada agora (seg a sex, 14:40 às 17:00; sábado e domingo fechado).";
   // Carrinho projetado = atual + adições aceitas (pra mínimo/refri).
   const projetado: ItemCarrinho[] = carrinho.map((i) => ({ ...i }));
 
@@ -206,9 +210,7 @@ export function validarAcoes(
     }
     if (tipo === "abrir_checkout") {
       if (!aberta) {
-        avisos.push(
-          "A loja está fechada agora (seg a sáb, 14:40 às 17:00). Posso te passar pro WhatsApp pra agendar.",
-        );
+        avisos.push(avisoFechada);
         acoes.push({ tipo: "whatsapp" });
       } else if (subtotalSalgados(produtos, projetado) < 21) {
         avisos.push(
@@ -226,9 +228,7 @@ export function validarAcoes(
     const nome = NOME_CODIGO[codigo] ?? codigo;
     if (!COMBO_INFO[codigo] && !CODIGO_NOME[codigo]) continue;
     if (!aberta) {
-      avisos.push(
-        "A loja está fechada agora (seg a sáb, 14:40 às 17:00; domingo só encomenda de lanchonete).",
-      );
+      avisos.push(avisoFechada);
       continue;
     }
     const produto = produtoDoCodigo(produtos, codigo);
@@ -346,7 +346,7 @@ function promptSistema(produtos: Produto[], aberta: boolean): string {
   }).join("\n") || "(catálogo indisponível)";
   return [
     "Você é o robozinho atendente da Delícia Coxi's, salgados delivery em Mucajaí (Roraima), dentro do cardápio do cliente.",
-    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sábado, 14:40 às 17:00. Domingo sem delivery (só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp).`,
+    `A loja está ${aberta ? "ABERTA" : "FECHADA"} agora. Horário: segunda a sexta, 14:40 às 17:00. Sábado e domingo fechado, sem delivery (domingo só encomenda de lanchonete, quem fecha é o dono pelo WhatsApp). No fim de semana, o aviso ao cliente é somente: "Oi! A Delícia Coxi's está fechado hoje. Voltamos na segunda!" (sem horário e sem oferecer agendar).`,
     "Produtos e preços reais:",
     catalogo,
     "Regras:",
@@ -362,7 +362,7 @@ function promptSistema(produtos: Produto[], aberta: boolean): string {
     '{"resposta":"texto curto pro cliente","acoes":[{"tipo":"adicionar","codigo":"combo01","qtd":1,"sabores":[{"codigo":"coxinha","qtd":2},{"codigo":"risole","qtd":2}]}]}',
     "Códigos: coxinha, risole, enroladinho, apolo, especial, combo01..combo10, pepsi1l, bare1l, cocalata.",
     "Ações possíveis: adicionar (com sabores em combo/especial), abrir_carrinho, abrir_checkout (só quando o cliente quiser finalizar e o mínimo estiver ok), whatsapp. Sem ação: acoes=[].",
-    "Se faltar sabor do combo, pergunte antes de adicionar. Se a loja estiver fechada, não adicione: avise o horário e ofereça agendar pelo WhatsApp.",
+    "Se faltar sabor do combo, pergunte antes de adicionar. Se a loja estiver fechada, não adicione: no fim de semana responda somente o aviso de fechado acima; nos outros dias avise o horário.",
   ].join("\n");
 }
 
