@@ -1,11 +1,11 @@
 {
-  "source_commit": "b7f93d63f2d3c50b384b1bf0a03f48eae1223f2a",
-  "run_id": "49004847184",
-  "run_number": 161,
-  "apk_sha256": "626eb420b108485d884ed9bb9d740144f1a0d9e86f8368b408cc10d502529a2e",
+  "source_commit": "0d6cd4decadce41d4d75f85d161e08d4a258fb0b",
+  "run_id": "49008919618",
+  "run_number": 164,
+  "apk_sha256": "4a35818757952bcd51c185e892866a75e738edb2f0ada614bd1c43781d200fae",
   "apk_size": 10637132,
   "package": "com.deliciacoxis.app",
   "versionName": "1.0",
   "versionCode": 1,
-  "built_at": "2026-12-12T17:38:54Z"
+  "built_at": "2026-12-12T18:18:47Z"
 }
