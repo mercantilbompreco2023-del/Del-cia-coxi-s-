@@ -25,6 +25,14 @@ const GEMINI_MODEL = (globalThis as any).Deno?.env?.get("GEMINI_MODEL") ??
 const SUPABASE_URL = (globalThis as any).Deno?.env?.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY =
   (globalThis as any).Deno?.env?.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const WA_ACCESS_TOKEN =
+  (globalThis as any).Deno?.env?.get("WHATSAPP_ACCESS_TOKEN") ?? "";
+const WA_PHONE_NUMBER_ID =
+  (globalThis as any).Deno?.env?.get("WHATSAPP_PHONE_NUMBER_ID") ?? "";
+const GRAPH_VERSION =
+  (globalThis as any).Deno?.env?.get("META_GRAPH_VERSION") ?? "v27.0";
+// Lanchonetes: IA nunca responde sozinha (regra do dono).
+const LANCHONETES = ["559591473691", "559584204589", "559591512835"];
 
 const ORIGENS_OK = [
   "https://delicia-coxis-loja.pages.dev",
@@ -407,6 +415,183 @@ async function askGemini(
   };
 }
 
+async function visaoAdm(
+  imagem: string,
+  mime: string,
+  tipo: string,
+  pergunta: string,
+): Promise<string> {
+  if (!GEMINI_API_KEY) throw new Error("sem chave");
+  const foco = tipo === "comprovante"
+    ? "Leia o comprovante: valor, data/hora, quem pagou e quem recebeu, se estiver legivel. Diga claramente o que nao deu pra ler. NUNCA afirme que o pagamento esta confirmado: foto sozinha nao confirma pagamento, quem confirma e o dono conferindo na conta."
+    : tipo === "estoque"
+    ? "Descreva o estoque/prateleira: itens visiveis e quantidade aproximada de cada um, avisando que e estimativa pela foto. Aponte item acabando se der pra ver."
+    : tipo === "produto"
+    ? "Descreva o produto/salgado da foto: o que parece ser, aparencia, ponto de fritura e qualquer problema visivel. Nao invente sabor que nao da pra ver."
+    : "Descreva o que esta na foto de forma util pra loja de salgados, sem inventar o que nao da pra ver.";
+  const r = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text:
+              "Voce e a Delicia AI, assistente do dono da Delicia Coxi's (salgados delivery em Mucajai). Responda curto, portugues simples, direto ao ponto. " +
+              foco +
+              " Nunca invente valor, nome ou quantidade que nao esteja visivel.",
+          }],
+        },
+        contents: [{
+          role: "user",
+          parts: [
+            { inlineData: { mimeType: mime, data: imagem } },
+            { text: pergunta || "Analise esta foto, chefe." },
+          ],
+        }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 500 },
+      }),
+    },
+  );
+  if (!r.ok) throw new Error(`gemini ${r.status}`);
+  const data = await r.json();
+  const texto = data?.candidates?.[0]?.content?.parts
+    ?.map((p: any) => p.text ?? "").join("").trim() ?? "";
+  if (!texto) throw new Error("sem resposta");
+  return texto.slice(0, 900);
+}
+
+// Aviso automatico de status (delivery): 1 mensagem curta por mudanca,
+// so janela de 24h, nunca lanchonete/pessoal/dono assumindo, sem repetir.
+// Exige login admin; quem chama e o aplicativo ao mudar o status.
+async function avisoStatus(body: any, req: Request): Promise<Response | null> {
+  const origem = req.headers.get("origin");
+  const headers = { ...cors(origem), "Content-Type": "application/json" };
+  const json = (d: unknown, st = 200) =>
+    new Response(JSON.stringify(d), { status: st, headers });
+  const auth = req.headers.get("authorization") ?? "";
+  const token = auth.replace(/^Bearer\s+/i, "");
+  if (!token || token.length < 40) return json({ erro: "sem-login" }, 401);
+  const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${token}` },
+  }).catch(() => null);
+  if (!u || !u.ok) return json({ erro: "sem-login" }, 401);
+  const user = await u.json().catch(() => null);
+  const rest = async (path: string, init?: RequestInit) => {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      ...init,
+      headers: {
+        apikey: SERVICE_KEY,
+        Authorization: `Bearer ${SERVICE_KEY}`,
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    }).catch(() => null);
+    if (!r) return null;
+    return { ok: r.ok, data: await r.json().catch(() => null) };
+  };
+  const roles = await rest(
+    `user_roles?select=role&user_id=eq.${user?.id}&role=eq.admin`,
+  );
+  if (!roles?.ok || !Array.isArray(roles.data) || !roles.data.length) {
+    return json({ erro: "sem-permissao" }, 403);
+  }
+  const pedidoId = String(body.aviso_status?.pedido_id ?? "");
+  const status = String(body.aviso_status?.status ?? "");
+  const textos: Record<string, string> = {
+    confirmado: "confirmado",
+    producao: "em preparo",
+    pronto: "pronto",
+    saiu_entrega: "saiu para entrega",
+    entregue: "entregue",
+    cancelado: "cancelado",
+  };
+  if (!/^[0-9a-f-]{36}$/i.test(pedidoId) || !textos[status]) {
+    return json({ erro: "pedido-invalido" }, 400);
+  }
+  const ped = await rest(
+    `pedidos?select=id,numero,tipo,modalidade,status,telefone,cliente_nome&id=eq.${pedidoId}`,
+  );
+  const pedido = Array.isArray(ped?.data) ? ped.data[0] : null;
+  if (!pedido) return json({ enviado: false, motivo: "pedido nao encontrado" });
+  if (pedido.tipo === "encomenda" || pedido.modalidade !== "delivery") {
+    return json({ enviado: false, motivo: "so delivery" });
+  }
+  if (pedido.status !== status) {
+    return json({ enviado: false, motivo: "status ainda nao sincronizou" });
+  }
+  let fone = String(pedido.telefone ?? "").replace(/\D/g, "");
+  if (fone.length === 11) fone = "55" + fone;
+  if (fone.length < 12 || LANCHONETES.includes(fone)) {
+    return json({ enviado: false, motivo: "telefone nao elegivel" });
+  }
+  const ignorado = await rest(
+    `whatsapp_contatos_ignorados?select=telefone&telefone=eq.${fone}`,
+  );
+  if (Array.isArray(ignorado?.data) && ignorado.data.length) {
+    return json({ enviado: false, motivo: "contato pessoal" });
+  }
+  const desde24 = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const evs = await rest(
+    `whatsapp_eventos?select=erro,recebido_em,tipo_mensagem&telefone=eq.${fone}&recebido_em=gte.${desde24}&order=recebido_em.desc&limit=50`,
+  );
+  const lista = Array.isArray(evs?.data) ? evs.data : [];
+  const falou = lista.some((e: any) =>
+    e.tipo_mensagem && e.tipo_mensagem !== "aviso_status"
+  );
+  if (!falou) return json({ enviado: false, motivo: "fora da janela de 24h" });
+  const assumiu = lista.some((e: any) =>
+    e.erro === "dono_assumiu" &&
+    Date.now() - new Date(e.recebido_em).getTime() < 2 * 3600 * 1000
+  );
+  if (assumiu) return json({ enviado: false, motivo: "dono assumiu a conversa" });
+  const ja = await rest(
+    `whatsapp_eventos?select=id&telefone=eq.${fone}&tipo_mensagem=eq.aviso_status&erro=eq.${pedido.numero}:${status}&limit=1`,
+  );
+  if (Array.isArray(ja?.data) && ja.data.length) {
+    return json({ enviado: false, motivo: "ja avisado" });
+  }
+  if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
+    return json({ enviado: false, motivo: "whatsapp nao configurado" }, 503);
+  }
+  const nome = String(pedido.cliente_nome ?? "").trim().split(" ")[0];
+  const texto = `Oi${nome ? ", " + nome : ""}! Seu pedido #${pedido.numero} esta ${textos[status]}.`;
+  const r = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${WA_ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: fone,
+        type: "text",
+        text: { preview_url: false, body: texto },
+      }),
+    },
+  ).catch(() => null);
+  if (!r || !r.ok) return json({ enviado: false, motivo: "falha no envio" }, 502);
+  await rest("whatsapp_eventos", {
+    method: "POST",
+    body: JSON.stringify({
+      telefone: fone,
+      tipo_mensagem: "aviso_status",
+      texto,
+      erro: `${pedido.numero}:${status}`,
+      payload: { reply: texto, pedido_id: pedido.id, status },
+      recebido_em: new Date().toISOString(),
+    }),
+  });
+  return json({ enviado: true });
+}
+
 async function handler(req: Request): Promise<Response> {
   const origem = req.headers.get("origin");
   const headers = { ...cors(origem), "Content-Type": "application/json" };
@@ -421,10 +606,46 @@ async function handler(req: Request): Promise<Response> {
   let body: any;
   try {
     const raw = await req.text();
-    if (raw.length > 8000) return json({ erro: "grande" }, 413);
+    if (raw.length > 2600000) return json({ erro: "grande" }, 413);
     body = JSON.parse(raw);
   } catch {
     return json({ erro: "json" }, 400);
+  }
+  if (body?.aviso_status) return await avisoStatus(body, req);
+  // Visao Inteligente do ADM (Delicia AI 2.0): exige login do dono
+  // (JWT de usuario), analisa a foto no Gemini e NUNCA confirma
+  // pagamento so pela foto. Nao escreve no banco.
+  if (body?.visao) {
+    const auth = req.headers.get("authorization") ?? "";
+    const token = auth.replace(/^Bearer\s+/i, "");
+    if (!token || token.length < 40) return json({ erro: "sem-login" }, 401);
+    try {
+      const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+        headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${token}` },
+      });
+      if (!u.ok) return json({ erro: "sem-login" }, 401);
+    } catch {
+      return json({ erro: "sem-login" }, 401);
+    }
+    const imagem = String(body.visao.imagem ?? "");
+    const mime = String(body.visao.mime ?? "image/jpeg");
+    const tipo = String(body.visao.tipo ?? "outra").slice(0, 20);
+    const pergunta = String(body.visao.pergunta ?? "").trim().slice(0, 300);
+    if (!imagem || imagem.length > 2400000 ||
+      !["image/jpeg", "image/png", "image/webp"].includes(mime)) {
+      return json({ erro: "imagem-invalida" }, 400);
+    }
+    const ipV = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+      "sem-ip";
+    if (!rateOk("visao:" + ipV)) {
+      return json({ resposta: "Muita foto seguida, chefe. Espera um pouco e tenta de novo.", acoes: [] }, 429);
+    }
+    try {
+      const resposta = await visaoAdm(imagem, mime, tipo, pergunta);
+      return json({ resposta, acoes: [] });
+    } catch {
+      return json({ erro: "indisponivel" }, 503);
+    }
   }
   const mensagem = String(body?.mensagem ?? "").trim().slice(0, MAX_MENSAGEM);
   if (!mensagem) return json({ erro: "mensagem vazia" }, 400);
