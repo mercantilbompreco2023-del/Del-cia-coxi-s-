@@ -1276,6 +1276,7 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- faturamento (acumulado do ano e referencia do teto MEI)",
     "- gastei VALOR de DESCRICAO (registrar despesa, ex: gastei 50 de oleo)",
     "- lucro (faturamento, despesas e lucro estimado do mes)",
+    "- previsao (previsao de faturamento e producao sugerida)",
     "- hoje nao vamos abrir",
     "- vamos abrir",
     "- liga a ia",
@@ -1474,6 +1475,45 @@ async function lucroTexto(): Promise<string> {
     `Lucro estimado: ${brl(faturamento - gasto)}`,
     `(Despesa não reduz o faturamento bruto do limite.)`,
   ].join("\n");
+}
+
+// Previsao de faturamento e sugestao de producao pelo historico real.
+async function previsaoTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const desde30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: pedidos } = await supabase.from("pedidos")
+    .select("id, total, created_at").gte("created_at", desde30)
+    .neq("status", "cancelado");
+  const lista = pedidos ?? [];
+  const total30 = lista.reduce((a: number, p: any) => a + Number(p.total), 0);
+  const diasComVenda = new Set(lista.map((p: any) =>
+    new Date(new Date(p.created_at).getTime() - 4 * 60 * 60 * 1000)
+      .toISOString().slice(0, 10)
+  )).size || 1;
+  const mediaDia = total30 / diasComVenda;
+  let producao = "";
+  const desde7 = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: recentes } = await supabase.from("pedidos")
+    .select("id").gte("created_at", desde7).neq("status", "cancelado");
+  if (recentes?.length) {
+    const { data: itens } = await supabase.from("pedido_itens")
+      .select("nome, quantidade")
+      .in("pedido_id", recentes.map((p: any) => p.id).slice(0, 500));
+    const mapa: Record<string, number> = {};
+    for (const i of itens ?? []) {
+      if (/componente|combo|especial|pepsi|bare|coca/i.test(i.nome)) continue;
+      mapa[i.nome] = (mapa[i.nome] ?? 0) + Number(i.quantidade);
+    }
+    const linhas = Object.entries(mapa).sort((a, b) => b[1] - a[1])
+      .map(([n, q]) => `• ${n}: ~${Math.ceil(q / 7)}/dia`);
+    if (linhas.length) producao = `\nProdução sugerida pelo giro (7 dias):\n${linhas.join("\n")}`;
+  }
+  return [
+    `🔮 Previsão pelo histórico real`,
+    `Últimos 30 dias: ${brl(total30)} em ${diasComVenda} dias com venda`,
+    `Média por dia de venda: ${brl(mediaDia)}`,
+    `Projeção do mês (~26 dias de venda): ${brl(mediaDia * 26)}`,
+  ].join("\n") + producao;
 }
 
 // Encomenda de lanchonete avisada pelo dono: "15 coxinha e 10 apolo pra
@@ -1736,6 +1776,8 @@ async function executarComandoDono(
     resposta = await relatorioTexto(7, "últimos 7 dias");
   } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
     resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/previsao|quanto vou vender|producao sugerida|quanto produzir/.test(t)) {
+    resposta = await previsaoTexto();
   } else if (/^(gastei|despesa|comprei|paguei)\s/.test(t)) {
     resposta = await registrarDespesa(t) ??
       "Me diz assim: \"gastei 50 de óleo\" ou \"comprei 200 de frango\".";
