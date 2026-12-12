@@ -659,7 +659,7 @@ function comandoDono(text: string): "fechar" | "abrir" | null {
 async function lojaContexto(
   phone: string,
   primeiroNome: string,
-): Promise<{ texto: string; aberta: boolean | null }> {
+): Promise<{ texto: string; aberta: boolean | null; donoFechouHoje: boolean }> {
   const now = lojaNow();
   let produtosTxt = "(catalogo indisponivel no momento)";
   let aberta: boolean | null = null;
@@ -731,7 +731,7 @@ async function lojaContexto(
       : "Nome do cliente: nao informado.",
     `Pedidos recentes deste numero:\n${pedidos}`,
   ].join("\n");
-  return { texto, aberta };
+  return { texto, aberta, donoFechouHoje };
 }
 
 function systemPrompt(contexto: string): string {
@@ -878,6 +878,38 @@ async function repliesToday(phone: string): Promise<number> {
     .gte("recebido_em", start)
     .not("payload->reply", "is", null);
   return count ?? 0;
+}
+
+// Cliente lanchonete quem atende e o dono (regra dele 2026-12-12):
+// a atendente nao responde as tres lanchonetes, ele mesmo da os comandos.
+const LANCHONETE_NUMEROS = new Set([
+  "559591473691", // Jeferson / Padaria Deus e Fiel
+  "559584204589", // Pamonharia
+  "559591512835", // Fatinha
+]);
+
+// Ja avisou hoje que a loja esta fechada pra esse numero? (1 aviso/dia)
+async function avisouFechadaHoje(phone: string): Promise<boolean> {
+  if (!supabase) return false;
+  const shifted = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const start = new Date(Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+    4,
+    0,
+    0,
+  )).toISOString();
+  const { data } = await supabase
+    .from("whatsapp_eventos")
+    .select("payload")
+    .eq("telefone", phone)
+    .gte("recebido_em", start)
+    .not("payload->reply", "is", null)
+    .limit(20);
+  return (data ?? []).some((r: any) =>
+    /fechad/i.test(String(r.payload?.reply ?? ""))
+  );
 }
 
 async function isIgnoredContact(phone: string): Promise<boolean> {
@@ -1623,6 +1655,11 @@ Deno.serve(async (req) => {
         await skip("ia_pausada");
         continue;
       }
+      // Cliente lanchonete: quem atende e o dono, atendente nao responde.
+      if (LANCHONETE_NUMEROS.has(phone)) {
+        await skip("cliente_lanchonete_dono");
+        continue;
+      }
       // Teto anti-irritacao / anti-loop.
       if (await repliesLastHour(phone) >= MAX_REPLIES_PER_HOUR) {
         await skip("teto_respostas");
@@ -1656,6 +1693,45 @@ Deno.serve(async (req) => {
         historicoConversa(phone, messageId),
       ]);
       alertaEstoqueBaixo(contexto.aberta).catch(() => {});
+
+      // Loja fechada (regra do dono 2026-12-12): so avisa que esta
+      // fechada, uma vez por dia, e nada mais. Excecao: agendamento com
+      // horario certo, que a IA anota e avisa o dono.
+      const querAgendar = /agend|amanha|para as \d|pras \d/i.test(text) &&
+        /\d{1,2}(:\d{2})?\s*(h|horas)?\b/.test(text);
+      if (contexto.aberta === false && !querAgendar) {
+        if (await avisouFechadaHoje(phone)) {
+          await skip("fechada_ja_avisou");
+          continue;
+        }
+        const agora = lojaNow();
+        let volta = "Voltamos no próximo dia de funcionamento às 14:40!";
+        if (contexto.donoFechouHoje || agora.diaSemana === 6 ||
+          agora.diaSemana === 0) {
+          volta = "Voltamos segunda-feira às 14:40!";
+        } else if (agora.minutos < 14 * 60 + 40) {
+          volta = "Abrimos hoje às 14:40!";
+        } else if (agora.diaSemana === 5) {
+          volta = "Voltamos amanhã, sábado, às 14:40!";
+        } else {
+          volta = "Voltamos amanhã às 14:40!";
+        }
+        const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
+        const aviso = `${oi} A Delícia Coxi's está fechada agora. ${volta}`;
+        await sendWhatsAppText(phone, aviso);
+        await supabase.from("whatsapp_eventos")
+          .update({
+            processado_em: new Date().toISOString(),
+            erro: null,
+            payload: {
+              message: m,
+              contacts: item.contacts,
+              reply: aviso,
+            },
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
 
       // Primeira saudacao do dia: cumprimenta e mostra os botoes de
       // sugestao, pra o cliente saber o que pode pedir. Nao repete.
