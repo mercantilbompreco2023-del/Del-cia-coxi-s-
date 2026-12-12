@@ -495,6 +495,101 @@ async function sendLocationRequest(to: string) {
   });
 }
 
+
+// Comprovante Pix: IA le o valor, da baixa automatica no pedido pendente
+// mais antigo do cliente e avisa o dono. Ordem do dono 2026-12-12.
+async function processarComprovantePix(
+  phone: string,
+  mediaId: string,
+): Promise<boolean> {
+  if (!GEMINI_API_KEY || !mediaId) return false;
+  const media = await downloadMedia(mediaId);
+  if (!media) return false;
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { inlineData: { mimeType: media.mime, data: media.base64 } },
+              {
+                text:
+                  'Esta imagem e um comprovante de Pix/pagamento? Responda SOMENTE JSON: {"comprovante":true,"valor":100.00} com o valor pago em reais, ou {"comprovante":false,"valor":0} se nao for comprovante ou nao der pra ler o valor.',
+              },
+            ],
+          }],
+          generationConfig: { temperature: 0, maxOutputTokens: 100 },
+        }),
+      },
+    );
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok) return false;
+    const txt = (result?.candidates?.[0]?.content?.parts ?? [])
+      .map((x: any) => String(x.text ?? "")).join("");
+    const mJson = txt.match(/\{[^}]*\}/);
+    if (!mJson) return false;
+    const dados = JSON.parse(mJson[0]);
+    const valor = Number(dados.valor || 0);
+    if (!dados.comprovante || !(valor > 0)) return false;
+    const { data: pendentes } = await supabase.from("pedidos")
+      .select("id,numero,cliente_id,cliente_nome,total,valor_pago,tipo")
+      .eq("telefone", phone)
+      .order("numero", { ascending: true })
+      .limit(50);
+    const abertos = (pendentes ?? []).filter((x: any) =>
+      Number(x.valor_pago || 0) < Number(x.total || 0)
+    );
+    if (!abertos.length) {
+      await alertOwner(
+        `📸 Comprovante Pix de ${phone}: R$ ${valor.toFixed(2).replace(".", ",")} — nao achei pedido pendente desse numero. Confere ai, chefe.`,
+      );
+      return true;
+    }
+    let restante = valor;
+    const baixas: string[] = [];
+    for (const ped of abertos) {
+      if (restante <= 0) break;
+      const falta = Number(ped.total) - Number(ped.valor_pago || 0);
+      const aplicar = Math.min(restante, falta);
+      await supabase.from("pagamentos").insert({
+        pedido_id: ped.id,
+        cliente_id: ped.cliente_id,
+        valor: aplicar,
+        forma: "pix",
+        tipo: "recebimento",
+        observacao: "Baixa automatica comprovante Pix WhatsApp",
+      });
+      const novoPago = Number(ped.valor_pago || 0) + aplicar;
+      await supabase.from("pedidos").update({
+        valor_pago: novoPago,
+        status: novoPago >= Number(ped.total) ? "entregue" : undefined,
+      }).eq("id", ped.id);
+      baixas.push(
+        `#${ped.numero} R$ ${aplicar.toFixed(2).replace(".", ",")}${
+          novoPago >= Number(ped.total) ? " quitado" : " parcial"
+        }`,
+      );
+      restante -= aplicar;
+    }
+    await alertOwner(
+      `✅ Pix recebido e baixa automatica: ${abertos[0].cliente_nome || phone} — ${
+        baixas.join(", ")
+      }. Aplicativo atualizado sozinho.`,
+    );
+    return true;
+  } catch (e) {
+    console.error("Comprovante Pix falhou:", e);
+    return false;
+  }
+}
+
 // Aviso pro dono no WhatsApp pessoal dele.
 async function alertOwner(text: string) {
   try {
@@ -2113,6 +2208,20 @@ Deno.serve(async (req) => {
       if (phone !== OWNER_NUMBER && !await iaAtiva()) {
         await skip("ia_pausada");
         continue;
+      }
+      // Comprovante Pix (delivery ou lanchonete): baixa automatica.
+      if (type === "image" && mediaId && phone !== OWNER_NUMBER) {
+        if (await processarComprovantePix(phone, mediaId)) {
+          await markRead(messageId);
+          await sendWhatsAppText(
+            phone,
+            "Recebi o comprovante, obrigado! Pagamento registrado ✅",
+          );
+          await supabase.from("whatsapp_eventos")
+            .update({ processado_em: new Date().toISOString(), erro: "pix_baixa_automatica" })
+            .eq("message_id", messageId);
+          continue;
+        }
       }
       // Cliente lanchonete: quem atende e o dono, atendente nao responde.
       if (LANCHONETE_NUMEROS.has(phone)) {
