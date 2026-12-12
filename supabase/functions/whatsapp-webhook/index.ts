@@ -1812,6 +1812,14 @@ async function executarComandoDono(
     resposta = await relatorioTexto(7, "últimos 7 dias");
   } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
     resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/ingrediente/.test(t)) {
+    const { data: ings } = await supabase.from("ingredientes_estoque")
+      .select("*").order("nome");
+    resposta = ings?.length
+      ? "🥘 Estoque de ingredientes:\n" + ings.map((i: any) =>
+        `• ${i.nome}: ${i.quantidade} ${i.unidade}${Number(i.quantidade) <= Number(i.minimo) ? " ⚠ acabando" : ""}`
+      ).join("\n")
+      : "Nenhum ingrediente cadastrado ainda. Cadastra em Ajustes → Estoque de Ingredientes no aplicativo.";
   } else if (/custo.*(produz|coxinha|risole|enroladinho|apolo|carne|salgado)|quanto custa produzir|ficha tecnica|margem/.test(t)) {
     resposta = await custoProducaoTexto(t);
   } else if (/previsao|quanto vou vender|producao sugerida|quanto produzir/.test(t)) {
