@@ -1274,6 +1274,8 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- relatorio do mes",
     "- pedido NUMERO (consultar um pedido pelo numero)",
     "- faturamento (acumulado do ano e referencia do teto MEI)",
+    "- gastei VALOR de DESCRICAO (registrar despesa, ex: gastei 50 de oleo)",
+    "- lucro (faturamento, despesas e lucro estimado do mes)",
     "- hoje nao vamos abrir",
     "- vamos abrir",
     "- liga a ia",
@@ -1422,6 +1424,55 @@ async function faturamentoTexto(): Promise<string> {
     `Média mensal: ${brl(media)} | nesse ritmo, ano fecha em ~${brl(projecao)}`,
     `Você ainda não tem MEI: esse teto é só referência de controle, não é limite legal pra você hoje. Quando abrir o MEI, me avisa que ativo o acompanhamento oficial.`,
     `Fonte dos limites: LC 238/2026 (2026 R$ 81 mil, 2027 R$ 110 mil, 2028 R$ 140 mil).`,
+  ].join("\n");
+}
+
+// Despesas e lucro estimado (despesa nao reduz faturamento bruto).
+async function registrarDespesa(texto: string): Promise<string | null> {
+  const m = texto.match(/(?:gastei|despesa|comprei|paguei)\s+(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)\s*(?:reais)?\s*(?:de|com|em|no|na)?\s*(.*)/);
+  if (!m) return null;
+  const valor = Number(m[1].replace(",", "."));
+  const descricao = (m[2] || "despesa").trim() || "despesa";
+  if (!valor || valor <= 0) return null;
+  const cats: Record<string, string[]> = {
+    ingredientes: ["frango", "carne", "queijo", "presunto", "farinha", "ingrediente", "salsicha", "ovo"],
+    oleo: ["oleo"],
+    gas: ["gas", "botijao"],
+    embalagens: ["embalagem", "sacola", "caixa", "papel"],
+    energia: ["energia", "luz"],
+    transporte: ["gasolina", "combustivel", "transporte", "moto"],
+  };
+  let categoria = "outras";
+  for (const [cat, palavras] of Object.entries(cats)) {
+    if (palavras.some((p) => descricao.includes(p))) categoria = cat;
+  }
+  const { error } = await supabase.from("despesas")
+    .insert({ descricao, categoria, valor });
+  if (error) return `Não consegui registrar a despesa: ${error.message}`;
+  return `✅ Despesa registrada: ${brl(valor)} — ${descricao} (${categoria}).`;
+}
+
+async function lucroTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const agora = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const inicioMes = `${agora.getUTCFullYear()}-${String(agora.getUTCMonth() + 1).padStart(2, "0")}-01T04:00:00Z`;
+  const { data: pedidos } = await supabase.from("pedidos")
+    .select("total").gte("created_at", inicioMes).neq("status", "cancelado");
+  const { data: despesas } = await supabase.from("despesas")
+    .select("valor, categoria").gte("created_at", inicioMes);
+  const faturamento = (pedidos ?? []).reduce((a: number, p: any) => a + Number(p.total), 0);
+  const gasto = (despesas ?? []).reduce((a: number, d: any) => a + Number(d.valor), 0);
+  const porCat: Record<string, number> = {};
+  for (const d of despesas ?? []) porCat[d.categoria] = (porCat[d.categoria] ?? 0) + Number(d.valor);
+  const linhas = Object.entries(porCat).sort((a, b) => b[1] - a[1])
+    .map(([c, v]) => `• ${c}: ${brl(v)}`);
+  return [
+    `📈 Financeiro do mês`,
+    `Faturamento bruto: ${brl(faturamento)}`,
+    `Despesas: ${brl(gasto)}`,
+    ...linhas,
+    `Lucro estimado: ${brl(faturamento - gasto)}`,
+    `(Despesa não reduz o faturamento bruto do limite.)`,
   ].join("\n");
 }
 
@@ -1685,6 +1736,11 @@ async function executarComandoDono(
     resposta = await relatorioTexto(7, "últimos 7 dias");
   } else if (/relatorio.*(mes|mensal)|vendas do mes/.test(t)) {
     resposta = await relatorioTexto(30, "últimos 30 dias");
+  } else if (/^(gastei|despesa|comprei|paguei)\s/.test(t)) {
+    resposta = await registrarDespesa(t) ??
+      "Me diz assim: \"gastei 50 de óleo\" ou \"comprei 200 de frango\".";
+  } else if (/lucro|quanto gastei|despesas do mes|financeiro/.test(t)) {
+    resposta = await lucroTexto();
   } else if (/faturamento|limite.*mei|teto.*mei|quanto faturei/.test(t)) {
     resposta = await faturamentoTexto();
   } else if (/^(pedido|encomenda)\s*#?\s*(\d+)$/.test(t)) {
