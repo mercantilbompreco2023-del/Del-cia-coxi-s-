@@ -471,7 +471,7 @@ function promptSistema(
     catalogo,
     "Regras:",
     "- Salgados: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha, Apolo (tem ovo). Carne é só encomenda de lanchonete, não vende no delivery.",
-    "- Pedido mínimo R$ 21,00 em salgados (bebida não conta). Especial: 3 salgados por R$ 21,00.",
+    "- Pedido mínimo: 3 salgados ou combo. Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade (bebida não conta). Ao explicar o mínimo/Especial ao cliente, use esse texto, organizado, sem voltar ao texto antigo 'Especial: 3 salgados'.",
     "- Combo01–05 com Pepsi 1L (4/5/6/8/10 salgados); Combo06–10 com Baré 1L (4/5/6/8/10). Combo e Especial exigem os sabores somando a quantidade.",
     "- Taxa de entrega depende do endereço e quem confirma é o dono. Nunca prometa taxa fixa. AVISE o cliente: dependendo do endereço tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele já tenha feito o pagamento dos itens.",
     "- Pagamento no checkout: Pix ou dinheiro (troco). Você não recebe pagamento nem fecha pedido: quem finaliza é o cliente no checkout.",
