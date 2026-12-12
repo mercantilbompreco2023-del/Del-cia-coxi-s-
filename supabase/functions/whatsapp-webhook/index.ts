@@ -840,7 +840,7 @@ function systemPrompt(contexto: string): string {
     "- Especial: 3 salgados por R$ 21,00 pelo botao '3 Salgados' no link.",
     "- Pedido minimo: R$ 21,00 em salgados (bebida nao conta).",
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
-    "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa.",
+    "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
     "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Domingo e somente encomenda de lanchonete (sem delivery): nao aceite pedido de delivery no domingo e nao misture com o cardapio delivery de R$ 6,00. Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
