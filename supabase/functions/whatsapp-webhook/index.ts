@@ -1,0 +1,1804 @@
+// Delicia Coxi's - WhatsApp Cloud API webhook (Fase 2B)
+// Recebe mensagens, valida a assinatura da Meta, registra sem duplicar e
+// responde o cliente com IA (Gemini) usando os dados reais do banco.
+//
+// Regras anti-irritacao (ordem do dono):
+// - So responde mensagem de texto de cliente; contato pessoal nunca.
+// - Nada de texto fixo repetido: a IA le a pergunta e responde aquilo.
+// - Primeira saudacao do dia mostra botoes de sugestao (cardapio, precos,
+//   pedido), pra o cliente saber o que pode pedir. Nao repete.
+// - Entende audio e foto (comprovante Pix) do cliente via Gemini.
+// - REGRA DO DONO (2026-12-11 23:58): no WhatsApp ela NUNCA manda audio
+//   sozinha, so quando ele mandar no chat. Entende audio, responde texto;
+//   dono pode comandar por audio (transcrito), resposta sempre em texto.
+// - Sabe o status do pedido do cliente (consulta pelo numero dele).
+// - Reclamacao, agendamento ou duvida que nao sabe: avisa o dono no
+//   WhatsApp pessoal dele. Localizacao do cliente tambem vai pra ele.
+// - Se a IA falhar ou nao souber, fica em silencio e o dono responde.
+// - Teto de respostas por cliente por hora.
+// - Pedido continua pelo link (cai no painel confirmado); a IA nao monta
+//   pedido pelo chat nem promete taxa de entrega fixa.
+// - Comando pelo proprio numero da loja (2026-12-12): mensagens que o dono
+//   envia pelo aplicativo WhatsApp Business chegam pelo campo de
+//   coexistencia smb_message_echoes. So vira comando se comecar com
+//   "Robozinho"; conversa normal dele com cliente e ignorada por completo
+//   (nem registrada). A confirmacao vai pro numero pessoal dele, nunca
+//   pra conversa onde ele digitou. Mensagem enviada pela API nao e echo
+//   do aplicativo e as confirmacoes nao comecam com "Robozinho", entao
+//   nao ha loop.
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const VERIFY_TOKEN = Deno.env.get("WHATSAPP_VERIFY_TOKEN") ?? "";
+const META_APP_SECRET = Deno.env.get("META_APP_SECRET") ?? "";
+const WA_ACCESS_TOKEN = Deno.env.get("WHATSAPP_ACCESS_TOKEN") ?? "";
+const WA_PHONE_NUMBER_ID = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") ?? "";
+const GRAPH_VERSION = Deno.env.get("META_GRAPH_VERSION") ?? "v27.0";
+const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI_MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
+// TTS do robozinho: mesma chave Gemini, modelo de voz (PCM 24kHz -> MP3).
+const GEMINI_TTS_MODEL = Deno.env.get("GEMINI_TTS_MODEL") ??
+  "gemini-2.5-flash-preview-tts";
+const GEMINI_TTS_VOICE = Deno.env.get("GEMINI_TTS_VOICE") ?? "Kore";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+
+// Numero pessoal do dono: pode testar a atendente escrevendo pra loja.
+const OWNER_NUMBER = "559591687494";
+// Numero da loja (remetente dos echoes do aplicativo). O WhatsApp pode
+// mandar sem o 9: 55 95 8412-2885.
+const STORE_NUMBER = "559584122885";
+const MAX_REPLIES_PER_HOUR = 15;
+const LINK_PEDIDO = "https://delicia-coxis-loja.pages.dev";
+
+// Cardapio ditado pelo dono (mesmo texto que ele manda hoje).
+const MENU_TEXT = [
+  "🍗 *Cardápio — Delícia Coxi's*",
+  "",
+  "• Coxinha de Frango",
+  "",
+  "• Risole de queijo e presunto",
+  "",
+  "• Enroladinho de Salsicha",
+  "",
+  "• Apolo",
+  "",
+  "Combo 01: 4 salgados + Pepsi 1L",
+  "",
+  "Combo 02: 5 salgados + Pepsi 1L",
+  "",
+  "Combo 03: 6 salgados + Pepsi 1L",
+  "",
+  "Combo 04: 8 salgados + Pepsi 1L",
+  "",
+  "Combo 05: 10 salgados + Pepsi 1L",
+  "",
+  "Combo 06: 4 salgados + Baré 1L",
+  "",
+  "Combo 07: 5 salgados + Baré 1L",
+  "",
+  "Combo 08: 6 salgados + Baré 1L",
+  "",
+  "Combo 09: 8 salgados + Baré 1L",
+  "",
+  "Combo 10: 10 salgados + Baré 1L",
+  "",
+  "FAÇA SEU PEDIDO PELO LINK ABAIXO:",
+  "",
+  " * *delicia-coxis-loja.pages.dev*",
+  "",
+  "* *delicia-coxis-loja.pages.dev*",
+].join("\n");
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-hub-signature-256",
+};
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function validMetaSignature(
+  rawBody: string,
+  signatureHeader: string | null,
+): Promise<boolean> {
+  if (!META_APP_SECRET || !signatureHeader?.startsWith("sha256=")) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(META_APP_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody)),
+  );
+  const expected = `sha256=${bytesToHex(signature)}`;
+  if (expected.length !== signatureHeader.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ signatureHeader.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+const supabase = SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
+  ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+  : null;
+
+async function graphPost(body: unknown) {
+  const url =
+    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/messages`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WA_ACCESS_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(`Meta Graph API ${response.status}: ${JSON.stringify(result)}`);
+  }
+  return result;
+}
+
+async function sendWhatsAppText(to: string, body: string) {
+  if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
+    throw new Error("Credenciais do WhatsApp nao configuradas.");
+  }
+  return graphPost({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "text",
+    text: { preview_url: true, body },
+  });
+}
+
+async function markRead(messageId: string) {
+  try {
+    await graphPost({
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: messageId,
+    });
+  } catch (_) {
+    // Recibo de leitura e opcional; nunca trava a resposta.
+  }
+}
+
+// Botoes de sugestao da primeira saudacao do dia (maximo 3 no WhatsApp).
+const SUGGESTION_BUTTONS = [
+  { id: "sug_cardapio", title: "Ver cardápio" },
+  { id: "sug_precos", title: "Preços e combos" },
+  { id: "sug_pedido", title: "Fazer pedido" },
+];
+
+// Toque num botao vira a pergunta correspondente pra IA responder.
+const BUTTON_QUESTIONS: Record<string, string> = {
+  sug_cardapio: "Manda o cardápio",
+  sug_precos: "Quais os preços dos salgados e dos combos?",
+  sug_pedido: "Quero fazer um pedido",
+};
+
+async function sendWhatsAppButtons(to: string, body: string) {
+  if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
+    throw new Error("Credenciais do WhatsApp nao configuradas.");
+  }
+  return graphPost({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: body },
+      action: {
+        buttons: SUGGESTION_BUTTONS.map((b) => ({
+          type: "reply",
+          reply: { id: b.id, title: b.title },
+        })),
+      },
+    },
+  });
+}
+
+
+// ===== Robozinho em audio (cliente mandou audio -> responde falado) =====
+// Texto que vai ser falado: sem link soletrado, sem markdown/emoji, curto.
+function textoParaFalar(text: string): string {
+  let t = String(text ?? "")
+    .replace(/https?:\/\/\S+/gi, "o link que mandei em texto aqui na conversa")
+    .replace(/delicia-coxis-loja\.pages\.dev/gi, "o link que mandei em texto aqui na conversa")
+    .replace(/adevaldomarques90@gmail\.com/gi, "a chave Pix que mandei em texto aqui na conversa")
+    .replace(/[*_#>`~]/g, "")
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (t.length > 700) t = t.slice(0, 700).replace(/\s+\S*$/, "") + ".";
+  return t;
+}
+
+// Link, cardapio, resumo/confirmacao e Pix precisam ficar em texto tambem.
+function precisaTextoJunto(text: string): boolean {
+  const t = String(text ?? "");
+  return /https?:\/\/|pages\.dev|card[aá]pio|pedido #\d+|confirmado|pix|adevaldomarques90|total.*R\$|confirma o pedido/i
+    .test(t);
+}
+
+function base64ParaBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// Gemini TTS devolve PCM 16-bit 24kHz mono; WhatsApp aceita MP3 (audio/mpeg).
+// lamejs (JS puro, fork ESM @breezystack) codifica o MP3 dentro da Edge Function, sem ffmpeg.
+async function pcmParaMp3(pcm: Uint8Array): Promise<Uint8Array> {
+  const lame: any = await import("npm:@breezystack/lamejs@1.2.7");
+  const Mp3Encoder = lame.Mp3Encoder ?? lame.default?.Mp3Encoder;
+  if (!Mp3Encoder) throw new Error("lamejs sem Mp3Encoder");
+  const samples = new Int16Array(
+    pcm.buffer,
+    pcm.byteOffset,
+    Math.floor(pcm.byteLength / 2),
+  );
+  const encoder = new Mp3Encoder(1, 24000, 64);
+  const chunks: Uint8Array[] = [];
+  for (let i = 0; i < samples.length; i += 1152) {
+    const data = encoder.encodeBuffer(samples.subarray(i, i + 1152));
+    if (data.length) chunks.push(new Uint8Array(data));
+  }
+  const end = encoder.flush();
+  if (end.length) chunks.push(new Uint8Array(end));
+  const total = chunks.reduce((a, c) => a + c.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.length;
+  }
+  return out;
+}
+
+async function gerarAudioTTS(texto: string): Promise<Uint8Array> {
+  if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY nao configurada.");
+  const falado = textoParaFalar(texto);
+  if (!falado) throw new Error("Nada pra falar.");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY,
+        },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          contents: [{
+            parts: [{
+              text:
+                `Fale em portugues brasileiro, voz feminina simpatica de atendente, ritmo natural: ${falado}`,
+            }],
+          }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: GEMINI_TTS_VOICE },
+              },
+            },
+          },
+        }),
+      },
+    );
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(
+        `Gemini TTS ${response.status}: ${JSON.stringify(result).slice(0, 200)}`,
+      );
+    }
+    const parts = result?.candidates?.[0]?.content?.parts ?? [];
+    const inline = parts.find((p: any) => p.inlineData?.data)?.inlineData;
+    if (!inline?.data) throw new Error("Gemini TTS sem audio na resposta.");
+    return await pcmParaMp3(base64ParaBytes(String(inline.data)));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function uploadWhatsAppMedia(
+  bytes: Uint8Array,
+  mime: string,
+  filename: string,
+): Promise<string> {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", mime);
+  form.append("file", new Blob([bytes.buffer as ArrayBuffer], { type: mime }), filename);
+  const response = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${WA_PHONE_NUMBER_ID}/media`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
+      body: form,
+    },
+  );
+  const result: any = await response.json().catch(() => ({}));
+  if (!response.ok || !result.id) {
+    throw new Error(
+      `Upload de midia ${response.status}: ${JSON.stringify(result).slice(0, 200)}`,
+    );
+  }
+  return String(result.id);
+}
+
+// Manda a resposta falada. Retorna false em qualquer falha (quem chama
+// manda o texto de reserva, como hoje). MP3 vai como mensagem de audio;
+// nota de voz (bolha com foto) exigiria OGG/Opus, que a funcao nao codifica.
+async function enviarRespostaAudio(to: string, texto: string): Promise<boolean> {
+  try {
+    const mp3 = await gerarAudioTTS(texto);
+    if (!mp3.length || mp3.length > 16 * 1024 * 1024) return false;
+    const mediaId = await uploadWhatsAppMedia(mp3, "audio/mpeg", "robozinho.mp3");
+    await graphPost({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "audio",
+      audio: { id: mediaId },
+    });
+    return true;
+  } catch (e) {
+    console.error("Resposta em audio falhou (segue em texto):", e);
+    return false;
+  }
+}
+
+// Cliente mandou audio: responde falado; texto junto so quando tem link,
+// cardapio, resumo/confirmacao ou Pix. Falha no audio = texto como hoje.
+async function responderCliente(
+  to: string,
+  texto: string,
+  _veioAudio: boolean,
+): Promise<boolean> {
+  // Regra do dono: nunca mandar audio sozinha no WhatsApp.
+  await sendWhatsAppText(to, texto);
+  return false;
+}
+
+// Dono mandou comando por audio: texto (pra conferir numeros) + falado.
+async function responderDonoAudio(to: string, texto: string): Promise<boolean> {
+  // Regra do dono: resposta sempre em texto, sem audio automatico.
+  await sendWhatsAppText(to, texto);
+  return false;
+}
+
+// Transcreve o audio do dono pra reconhecer comando (estoque, fechamento,
+// encomenda, fechar/abrir). Sem transcricao, o fluxo normal da IA assume.
+async function transcreverAudio(
+  media: { base64: string; mime: string },
+): Promise<string> {
+  if (!GEMINI_API_KEY) return "";
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { inlineData: { mimeType: media.mime, data: media.base64 } },
+              {
+                text:
+                  "Transcreva este audio em portugues, somente o que foi dito, sem comentarios. Se nao der pra entender, responda vazio.",
+              },
+            ],
+          }],
+          generationConfig: { temperature: 0, maxOutputTokens: 300 },
+        }),
+      },
+    );
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok) return "";
+    const parts = result?.candidates?.[0]?.content?.parts ?? [];
+    return parts.map((p: any) => String(p.text ?? "")).join("").trim()
+      .slice(0, 500);
+  } catch (_) {
+    return "";
+  }
+}
+
+// Saudacao curta ou pedido de menu: mostra os botoes de sugestao.
+function isGreeting(text: string): boolean {
+  const t = text.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 40) return false;
+  const greetings = [
+    "oi", "ola", "opa", "eai", "e ai", "hey", "hello", "menu", "opcoes",
+    "ajuda", "bom dia", "boa tarde", "boa noite", "oi tudo bem",
+    "ola tudo bem", "tudo bem", "oi boa tarde", "oi boa noite",
+    "oi bom dia", "ola boa tarde", "ola boa noite", "ola bom dia",
+  ];
+  return greetings.includes(t);
+}
+
+// Baixa a midia (audio/foto) que o cliente mandou, pra IA entender.
+async function downloadMedia(
+  mediaId: string,
+): Promise<{ base64: string; mime: string } | null> {
+  try {
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`,
+      { headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` } },
+    );
+    if (!metaRes.ok) return null;
+    const meta: any = await metaRes.json();
+    if (!meta.url) return null;
+    const fileRes = await fetch(meta.url, {
+      headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
+    });
+    if (!fileRes.ok) return null;
+    const buf = new Uint8Array(await fileRes.arrayBuffer());
+    if (buf.length > 6 * 1024 * 1024) return null;
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < buf.length; i += chunk) {
+      bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+    }
+    return {
+      base64: btoa(bin),
+      mime: String(meta.mime_type ?? "application/octet-stream"),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+// Botao pra cliente mandar a localizacao (ajuda na entrega).
+async function sendLocationRequest(to: string) {
+  return graphPost({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "interactive",
+    interactive: {
+      type: "location_request_message",
+      body: {
+        text: "Se puder, manda sua localização pra facilitar a entrega 📍",
+      },
+      action: { name: "send_location" },
+    },
+  });
+}
+
+// Aviso pro dono no WhatsApp pessoal dele.
+async function alertOwner(text: string) {
+  try {
+    await sendWhatsAppText(OWNER_NUMBER, text);
+  } catch (e) {
+    console.error("Alerta ao dono falhou:", e);
+  }
+}
+
+async function alertedRecently(phone: string): Promise<boolean> {
+  if (!supabase) return false;
+  const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const { count } = await supabase
+    .from("whatsapp_eventos")
+    .select("id", { count: "exact", head: true })
+    .eq("telefone", phone)
+    .gte("recebido_em", since)
+    .eq("erro", "alerta_dono");
+  return (count ?? 0) > 0;
+}
+
+// Hora local da loja: America/Manaus = UTC-4, sem horario de verao.
+function lojaNow(): { diaSemana: number; minutos: number; texto: string } {
+  const shifted = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const diaSemana = shifted.getUTCDay(); // 0=domingo ... 6=sabado
+  const h = shifted.getUTCHours();
+  const m = shifted.getUTCMinutes();
+  const dias = [
+    "domingo",
+    "segunda-feira",
+    "terca-feira",
+    "quarta-feira",
+    "quinta-feira",
+    "sexta-feira",
+    "sabado",
+  ];
+  const texto = `${dias[diaSemana]}, ${String(h).padStart(2, "0")}:${
+    String(m).padStart(2, "0")
+  }`;
+  return { diaSemana, minutos: h * 60 + m, texto };
+}
+
+function brl(v: number): string {
+  return `R$ ${Number(v).toFixed(2).replace(".", ",")}`;
+}
+
+// Pedidos recentes deste numero, pra responder "cade meu pedido?".
+async function pedidosCliente(phone: string): Promise<string> {
+  if (!supabase) return "Nenhum pedido encontrado neste numero.";
+  const sem55 = phone.startsWith("55") ? phone.slice(2) : phone;
+  const ult8 = phone.slice(-8);
+  const { data } = await supabase
+    .from("pedidos")
+    .select("id, numero, status, total, valor_pago, forma_pagamento, created_at")
+    .or(`telefone.eq.${phone},telefone.eq.${sem55},telefone.ilike.*${ult8}`)
+    .order("created_at", { ascending: false })
+    .limit(3);
+  if (!data?.length) return "Nenhum pedido encontrado neste numero.";
+  const statusTxt: Record<string, string> = {
+    aguardando: "aguardando confirmacao",
+    confirmado: "confirmado",
+    producao: "em producao",
+    pronto: "pronto",
+    saiu_entrega: "saiu pra entrega",
+    entregue: "entregue",
+    cancelado: "cancelado",
+  };
+  const linhas: string[] = [];
+  for (const p of data) {
+    const d = new Date(new Date(p.created_at).getTime() - 4 * 3600 * 1000);
+    const quando = `${String(d.getUTCDate()).padStart(2, "0")}/${
+      String(d.getUTCMonth() + 1).padStart(2, "0")
+    } ${String(d.getUTCHours()).padStart(2, "0")}:${
+      String(d.getUTCMinutes()).padStart(2, "0")
+    }`;
+    linhas.push(
+      `- Pedido #${p.numero} (${quando}): ${
+        statusTxt[p.status] ?? p.status
+      }, total ${brl(Number(p.total))}, pago ${brl(Number(p.valor_pago))} (${p.forma_pagamento}).`,
+    );
+  }
+  const { data: itens } = await supabase
+    .from("pedido_itens")
+    .select("nome, quantidade")
+    .eq("pedido_id", data[0].id);
+  if (itens?.length) {
+    linhas.push(
+      `Itens do pedido #${data[0].numero}: ` +
+        itens.map((i: any) => `${i.quantidade}x ${i.nome}`).join(", ") + ".",
+    );
+  }
+  return linhas.join("\n");
+}
+
+// Comando do dono pelo WhatsApp pessoal: "hoje nao vamos abrir" fecha o
+// dia; "vamos abrir" reabre. Vale so pro dia do comando: no dia seguinte
+// volta ao horario normal sozinho, pra loja nao ficar fechada esquecida.
+function dataLocalLoja(d: Date): string {
+  const s = new Date(d.getTime() - 4 * 60 * 60 * 1000);
+  return `${s.getUTCFullYear()}-${s.getUTCMonth()}-${s.getUTCDate()}`;
+}
+
+async function comandoDonoHoje(): Promise<"fechada" | "aberta" | null> {
+  if (!supabase) return null;
+  const { data } = await supabase
+    .from("whatsapp_eventos")
+    .select("erro, recebido_em")
+    .eq("telefone", OWNER_NUMBER)
+    .in("erro", ["dono_fechou", "dono_abriu"])
+    .order("recebido_em", { ascending: false })
+    .limit(1);
+  const ultimo = data?.[0];
+  if (!ultimo) return null;
+  if (dataLocalLoja(new Date(ultimo.recebido_em)) !== dataLocalLoja(new Date())) {
+    // Comando de outro dia: volta ao padrao (horario normal).
+    await supabase.from("configuracoes")
+      .update({ loja_aberta: true, loja_abertura_manual: false })
+      .eq("id", 1);
+    return null;
+  }
+  return ultimo.erro === "dono_fechou" ? "fechada" : "aberta";
+}
+
+// Pausar/assumir atendimento (Prompt Mestre 2026-12-12): ia_ativa=false
+// silencia a atendente pros clientes; comandos do dono continuam.
+// Coluna ainda nao criada/erro de leitura = ativa (nao quebra o atendimento).
+async function iaAtiva(): Promise<boolean> {
+  if (!supabase) return true;
+  const { data, error } = await supabase
+    .from("configuracoes")
+    .select("ia_ativa")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error || !data) return true;
+  return data.ia_ativa !== false;
+}
+
+function comandoIa(text: string): "ligar" | "desligar" | null {
+  const t = text.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").trim();
+  if (/^(liga|ligar|ativa|ativar|retoma|retomar)( a)? (ia|atendente|robozinho)/.test(t)) {
+    return "ligar";
+  }
+  if (/^(desliga|desligar|pausa|pausar|para|parar)( a)? (ia|atendente|robozinho)/.test(t)) {
+    return "desligar";
+  }
+  return null;
+}
+
+function comandoDono(text: string): "fechar" | "abrir" | null {
+  const t = text.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").trim();
+  if (
+    /nao vamos abrir|hoje (ta |esta )?fechad|fecha(r)? a loja|loja fechada/.test(t)
+  ) return "fechar";
+  if (/vamos abrir|abre(r)? a loja|loja aberta|pode abrir/.test(t)) {
+    return "abrir";
+  }
+  return null;
+}
+
+async function lojaContexto(
+  phone: string,
+  primeiroNome: string,
+): Promise<{ texto: string; aberta: boolean | null }> {
+  const now = lojaNow();
+  let produtosTxt = "(catalogo indisponivel no momento)";
+  let aberta: boolean | null = null;
+  let donoFechouHoje = false;
+  let horarioTxt = "segunda a sabado, das 14:40 as 17:00; domingo fechado";
+
+  if (supabase) {
+    const { data: produtos } = await supabase
+      .from("produtos")
+      .select("nome, preco, disponivel, estoque, controla_estoque, ativo")
+      .eq("ativo", true)
+      .order("nome");
+    if (produtos?.length) {
+      produtosTxt = produtos.map((p: any) => {
+        const disp = p.disponivel &&
+          (!p.controla_estoque || Number(p.estoque) > 0);
+        return `- ${p.nome}: ${brl(Number(p.preco))}${
+          disp ? "" : " (INDISPONIVEL agora)"
+        }`;
+      }).join("\n");
+    }
+
+    const { data: func } = await supabase
+      .from("delivery_funcionamento")
+      .select("dias, abertura, fechamento")
+      .eq("id", 1)
+      .maybeSingle();
+    const { data: cfg } = await supabase
+      .from("configuracoes")
+      .select("loja_aberta, loja_abertura_manual")
+      .eq("id", 1)
+      .maybeSingle();
+
+    if (func) {
+      const [ah, am] = String(func.abertura).split(":").map(Number);
+      const [fh, fm] = String(func.fechamento).split(":").map(Number);
+      const dias: number[] = Array.isArray(func.dias) ? func.dias : [1, 2, 3, 4, 5, 6];
+      aberta = dias.includes(now.diaSemana) &&
+        now.minutos >= ah * 60 + am && now.minutos < fh * 60 + fm;
+      horarioTxt =
+        `segunda a sabado, das ${String(func.abertura).slice(0, 5)} as ${
+          String(func.fechamento).slice(0, 5)
+        }; domingo fechado`;
+    }
+    if (cfg?.loja_abertura_manual) aberta = true;
+    if (cfg && cfg.loja_aberta === false && !cfg.loja_abertura_manual) {
+      aberta = false;
+    }
+    const comando = await comandoDonoHoje();
+    if (comando === "fechada") {
+      aberta = false;
+      donoFechouHoje = true;
+    }
+    if (comando === "aberta") aberta = true;
+  }
+
+  const pedidos = await pedidosCliente(phone);
+  const texto = [
+    `Agora na loja: ${now.texto}. A loja esta ${
+      aberta === null ? "em horario de funcionamento" : aberta ? "ABERTA" : "FECHADA"
+    }.`,
+    `Horario de funcionamento: ${horarioTxt}.` +
+    (donoFechouHoje
+      ? " HOJE a loja NAO abre (decisao do dono): avise o cliente que hoje nao abrimos e que voltamos no proximo dia de funcionamento, as 14:40. Ofereca agendar."
+      : ""),
+    `Produtos e precos reais do banco:\n${produtosTxt}`,
+    primeiroNome
+      ? `Nome do cliente (perfil do WhatsApp): ${primeiroNome}.`
+      : "Nome do cliente: nao informado.",
+    `Pedidos recentes deste numero:\n${pedidos}`,
+  ].join("\n");
+  return { texto, aberta };
+}
+
+function systemPrompt(contexto: string): string {
+  return [
+    "Voce e o robozinho atendente da Delicia Coxi's, salgados delivery em Mucajai (Roraima). Responde clientes no WhatsApp da loja, igual uma atendente de verdade: entende o que a pessoa fala, monta o pedido e confirma com ela. Se perguntarem quem voce e, apresente-se curto como o robozinho atendente da Delicia Coxi's. Quando o cliente mandar audio, sua resposta vai ser falada: seja ainda mais curto e nao soletre link nem chave Pix (isso vai em texto junto).",
+    "",
+    contexto,
+    "",
+    "Fatos fixos da loja:",
+    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha e Apolo (tem ovo). Salgado de Carne e so para encomenda de lanchonete, nao vende no delivery.",
+    "- Especial: 3 salgados por R$ 21,00 pelo botao '3 Salgados' no link.",
+    "- Pedido minimo: R$ 21,00 em salgados (bebida nao conta).",
+    `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
+    "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa.",
+    "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
+    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Domingo e somente encomenda de lanchonete (sem delivery): nao aceite pedido de delivery no domingo e nao misture com o cardapio delivery de R$ 6,00. Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
+    "",
+    "Como montar o pedido pelo chat (Etapa 3):",
+    "- Colete, perguntando uma coisa de cada vez e sem repetir o que o cliente ja disse: (1) itens e sabores de cada combo/Especial (a soma dos sabores tem que bater com a quantidade de salgados do combo); (2) nome; (3) endereco completo: rua, numero, bairro e ponto de referencia; (4) pagamento: Pix ou dinheiro (se dinheiro, troco para quanto).",
+    "- Confira o pedido minimo de R$ 21,00 em salgados e a disponibilidade nos dados acima. Se faltar salgado pro minimo, avise quanto falta.",
+    "- Com tudo coletado, mostre um resumo curto (itens com sabores, total dos itens, endereco e pagamento), avise que a taxa de entrega e confirmada pelo dono conforme o endereco, e pergunte: 'Confirma o pedido?'.",
+    "- SOMENTE depois que o cliente confirmar (sim, confirma, pode mandar etc.), responda com uma frase curta de confirmacao e, no final da resposta, o bloco do pedido exatamente neste formato, sem texto depois dele:",
+    '[PEDIDO]{"nome":"Nome do cliente","rua":"Rua X","numero":"123","bairro":"Centro","referencia":"perto de...","pagamento":"pix","troco_para":null,"itens":[{"codigo":"combo01","qtd":1,"sabores":{"coxinha":2,"risole":2}}],"obs":""}[/PEDIDO]',
+    "- Codigos dos itens: coxinha, risole, enroladinho, apolo (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
+    "- Nunca invente dado que o cliente nao deu. Se faltar alguma informacao, pergunte em vez de montar o bloco.",
+    "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco: ofereca agendar (anote o horario e termine com [ALERTA_DONO]) ou pedir no proximo horario de funcionamento.",
+    "- Depois de emitir o bloco uma vez, nao emita de novo na mesma conversa, a menos que o cliente faca um pedido novo e confirme de novo.",
+    "",
+    "Como responder:",
+    "- Curto e direto, como atendente no WhatsApp. Portugues simples, sem formalidade e sem textao.",
+    "- Responda SO o que o cliente perguntou. Nao repita informacao que ja deu nesta conversa.",
+    "- Se pedirem o cardapio, mande exatamente o texto do cardapio abaixo, sem mudar nada.",
+    "- Se o cliente quiser pedir, pergunte o que ele vai querer e monte o pedido aqui na conversa, ou mande o link se ele preferir pedir por la.",
+    "- Se a loja estiver FECHADA e o cliente quiser pedir agora: avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
+    "- Pedido agendado com horario certo e aceito mesmo fora do horario: confirme que anotou o horario, diga que o dono confirma e termine a resposta com [ALERTA_DONO].",
+    "- Use somente os precos e a disponibilidade dos dados acima. Nunca invente preco, estoque, prazo ou desconto.",
+    "- Chame o cliente pelo primeiro nome de vez em quando, sem exagerar.",
+    "- Se perguntarem do pedido (status, se ja saiu, se chegou): responda usando os pedidos recentes deste numero nos dados acima. Se nao houver pedido neste numero, peca o numero do pedido ou o nome usado na compra.",
+    "- Reclamacao ou problema com pedido ja feito: peca desculpa em uma frase curta, diga que o dono ja responde pessoalmente e termine a resposta com [ALERTA_DONO].",
+    "- Se for assunto da loja mas voce nao souber responder, responda somente: [CHAMAR_DONO]",
+    "- Se a mensagem nao tiver nada a ver com a loja (assunto pessoal, engano, corrente, propaganda), responda somente: [SILENCIO]",
+    "",
+    "Texto do cardapio (mandar exatamente assim quando pedirem):",
+    MENU_TEXT,
+  ].join("\n");
+}
+
+async function askGemini(
+  contexto: string,
+  historico: { role: string; text: string }[],
+  mensagem: string,
+  media?: { base64: string; mime: string } | null,
+): Promise<string> {
+  if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY nao configurada.");
+  const userParts: any[] = [];
+  if (media) {
+    userParts.push({
+      inlineData: { mimeType: media.mime, data: media.base64 },
+    });
+  }
+  userParts.push({ text: mensagem });
+  const contents = [
+    ...historico.map((h) => ({
+      role: h.role === "model" ? "model" : "user",
+      parts: [{ text: h.text }],
+    })),
+    { role: "user", parts: userParts },
+  ];
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": GEMINI_API_KEY,
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt(contexto) }] },
+      contents,
+      generationConfig: { temperature: 0.4, maxOutputTokens: 900 },
+    }),
+  });
+  const result: any = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      `Gemini ${response.status}: ${JSON.stringify(result).slice(0, 300)}`,
+    );
+  }
+  const parts = result?.candidates?.[0]?.content?.parts ?? [];
+  return parts.map((p: any) => String(p.text ?? "")).join("").trim();
+}
+
+async function historicoConversa(
+  phone: string,
+  currentMessageId: string,
+): Promise<{ role: string; text: string }[]> {
+  if (!supabase) return [];
+  const { data } = await supabase
+    .from("whatsapp_eventos")
+    .select("message_id, texto, payload, recebido_em")
+    .eq("telefone", phone)
+    .order("recebido_em", { ascending: false })
+    .limit(10);
+  const rows = (data ?? [])
+    .filter((r: any) => r.message_id !== currentMessageId)
+    .reverse();
+  const out: { role: string; text: string }[] = [];
+  for (const r of rows) {
+    if (r.texto) out.push({ role: "user", text: String(r.texto) });
+    const reply = r.payload?.reply;
+    if (reply) out.push({ role: "model", text: String(reply) });
+  }
+  return out.slice(-12);
+}
+
+async function repliesLastHour(phone: string): Promise<number> {
+  if (!supabase) return 0;
+  const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const { count } = await supabase
+    .from("whatsapp_eventos")
+    .select("id", { count: "exact", head: true })
+    .eq("telefone", phone)
+    .gte("recebido_em", since)
+    .not("payload->reply", "is", null);
+  return count ?? 0;
+}
+
+async function repliesToday(phone: string): Promise<number> {
+  if (!supabase) return 0;
+  // Meia-noite local (UTC-4) de hoje.
+  const shifted = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const start = new Date(Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+    4,
+    0,
+    0,
+  )).toISOString();
+  const { count } = await supabase
+    .from("whatsapp_eventos")
+    .select("id", { count: "exact", head: true })
+    .eq("telefone", phone)
+    .gte("recebido_em", start)
+    .not("payload->reply", "is", null);
+  return count ?? 0;
+}
+
+async function isIgnoredContact(phone: string): Promise<boolean> {
+  if (!supabase || phone === OWNER_NUMBER) return false;
+  const { data } = await supabase
+    .from("whatsapp_contatos_ignorados")
+    .select("telefone")
+    .eq("telefone", phone)
+    .maybeSingle();
+  return !!data;
+}
+
+// Etapa 3: pedido montado pelo chat. A IA coleta e o cliente confirma;
+// aqui o pedido e validado com os precos do banco e criado pela mesma
+// funcao do link (criar_pedido_publico_automatico), que confere horario,
+// estoque e minimo, baixa o estoque e entra confirmado no painel.
+const COMBO_INFO: Record<string, { salgados: number; preco: number }> = {
+  especial: { salgados: 3, preco: 21 },
+  combo01: { salgados: 4, preco: 32 },
+  combo02: { salgados: 5, preco: 37 },
+  combo03: { salgados: 6, preco: 42 },
+  combo04: { salgados: 8, preco: 53 },
+  combo05: { salgados: 10, preco: 62 },
+  combo06: { salgados: 4, preco: 30 },
+  combo07: { salgados: 5, preco: 35 },
+  combo08: { salgados: 6, preco: 40 },
+  combo09: { salgados: 8, preco: 50 },
+  combo10: { salgados: 10, preco: 58 },
+};
+const CODIGO_NOME: Record<string, RegExp> = {
+  coxinha: /coxinha/i,
+  risole: /risole/i,
+  enroladinho: /enroladinho/i,
+  apolo: /apolo/i,
+  pepsi1l: /pepsi/i,
+  bare1l: /bar[eé]/i,
+  cocalata: /coca/i,
+};
+
+async function criarPedidoChat(
+  phone: string,
+  pedido: any,
+): Promise<{ numero: number; total: number; resumo: string }> {
+  if (!supabase) throw new Error("banco indisponivel");
+  const nome = String(pedido?.nome ?? "").trim();
+  const rua = String(pedido?.rua ?? "").trim();
+  const numeroCasa = String(pedido?.numero ?? "").trim();
+  const bairro = String(pedido?.bairro ?? "").trim();
+  const referencia = String(pedido?.referencia ?? "").trim();
+  const pagamento = String(pedido?.pagamento ?? "").toLowerCase();
+  if (!nome || !rua || !bairro) throw new Error("faltou nome ou endereco");
+  if (pagamento !== "pix" && pagamento !== "dinheiro") {
+    throw new Error("forma de pagamento invalida");
+  }
+  const itensPedido: any[] = Array.isArray(pedido?.itens) ? pedido.itens : [];
+  if (!itensPedido.length) throw new Error("pedido sem itens");
+
+  const { data: produtos } = await supabase
+    .from("produtos")
+    .select("id, nome, preco, is_combo, ativo")
+    .eq("ativo", true);
+  if (!produtos?.length) throw new Error("catalogo indisponivel");
+
+  const saborProduto = (codigo: string) =>
+    produtos.find((p: any) => !p.is_combo && CODIGO_NOME[codigo]?.test(p.nome));
+
+  let total = 0;
+  const itensRpc: any[] = [];
+  const resumoItens: string[] = [];
+  for (const item of itensPedido) {
+    const codigo = String(item?.codigo ?? "").toLowerCase().trim();
+    const qtd = Math.max(1, Math.min(50, Number(item?.qtd ?? 1) || 1));
+    const combo = COMBO_INFO[codigo];
+    if (combo) {
+      const produto = produtos.find((p: any) =>
+        p.is_combo && Math.abs(Number(p.preco) - combo.preco) < 0.01
+      );
+      if (!produto) throw new Error(`item ${codigo} nao encontrado`);
+      const sabores = item?.sabores ?? {};
+      const componentes: any[] = [];
+      let somaSabores = 0;
+      for (const [sabor, q] of Object.entries(sabores)) {
+        const fq = Number(q) || 0;
+        if (fq <= 0) continue;
+        const sp = saborProduto(sabor.toLowerCase());
+        if (!sp) throw new Error(`sabor ${sabor} invalido`);
+        componentes.push({ produto_id: sp.id, quantidade: fq * qtd });
+        somaSabores += fq;
+      }
+      if (somaSabores !== combo.salgados) {
+        throw new Error(
+          `sabores do ${codigo} somam ${somaSabores}, precisava ${combo.salgados}`,
+        );
+      }
+      itensRpc.push({ produto_id: produto.id, quantidade: qtd, componentes });
+      total += combo.preco * qtd;
+      resumoItens.push(
+        `${qtd}x ${produto.nome} (${Object.entries(sabores).filter(([, q]) =>
+          Number(q) > 0
+        ).map(([s, q]) => `${q} ${s}`).join(", ")})`,
+      );
+    } else if (CODIGO_NOME[codigo]) {
+      const produto = saborProduto(codigo);
+      if (!produto) throw new Error(`item ${codigo} nao encontrado`);
+      itensRpc.push({ produto_id: produto.id, quantidade: qtd, componentes: [] });
+      total += Number(produto.preco) * qtd;
+      resumoItens.push(`${qtd}x ${produto.nome}`);
+    } else {
+      throw new Error(`item desconhecido: ${codigo}`);
+    }
+  }
+  if (total < 21) throw new Error("abaixo do pedido minimo de R$ 21,00");
+
+  // Protecao contra duplicar: mesmo numero, mesmo total, ultimos 3 minutos.
+  const ult8 = phone.slice(-8);
+  const desde = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+  const { data: recentes } = await supabase
+    .from("pedidos")
+    .select("numero, total")
+    .ilike("telefone", `%${ult8}`)
+    .gte("created_at", desde)
+    .order("created_at", { ascending: false })
+    .limit(3);
+  const dup = (recentes ?? []).find((p: any) =>
+    Math.abs(Number(p.total) - total) < 0.01
+  );
+  if (dup) return { numero: dup.numero, total, resumo: resumoItens.join("; ") };
+
+  const troco = pedido?.troco_para != null && Number(pedido.troco_para) > 0
+    ? ` Troco para ${brl(Number(pedido.troco_para))}.`
+    : "";
+  const obs = `Pedido pelo WhatsApp (atendente IA). ${resumoItens.join("; ")}.${troco}` +
+    (pedido?.obs ? ` Obs: ${String(pedido.obs).slice(0, 200)}` : "");
+
+  const { data, error } = await supabase.rpc(
+    "criar_pedido_publico_automatico",
+    {
+      p_cliente_nome: nome,
+      p_telefone: phone,
+      p_endereco: rua,
+      p_numero_casa: numeroCasa,
+      p_bairro: bairro,
+      p_referencia: referencia,
+      p_total: total,
+      p_forma_pagamento: pagamento,
+      p_observacoes: obs,
+      p_itens: itensRpc,
+    },
+  );
+  if (error) throw new Error(error.message);
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row.numero !== "number") {
+    throw new Error("o banco nao confirmou o pedido");
+  }
+  return { numero: row.numero, total, resumo: resumoItens.join("; ") };
+}
+
+// Etapa 5/6: comandos do dono de estoque e fechamento de caixa.
+const SABOR_REGEX: Record<string, RegExp> = {
+  coxinha: /coxinha/i,
+  risole: /risole/i,
+  enroladinho: /enroladinho/i,
+  apolo: /apolo/i,
+  carne: /carne/i,
+};
+
+async function estoqueTexto(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const { data } = await supabase
+    .from("produtos")
+    .select("nome, estoque, disponivel, is_combo, controla_estoque")
+    .eq("ativo", true)
+    .eq("is_combo", false)
+    .order("nome");
+  if (!data?.length) return "Sem produtos no banco.";
+  const linhas = data.map((p: any) =>
+    `• ${p.nome}: ${p.controla_estoque ? p.estoque : "sem controle"}${
+      p.disponivel ? "" : " (indisponivel)"
+    }`
+  );
+  return `📦 Estoque agora:\n${linhas.join("\n")}`;
+}
+
+async function ajustarEstoqueDono(
+  sabor: string,
+  delta: number,
+): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const { data: produtos } = await supabase
+    .from("produtos")
+    .select("id, nome, estoque")
+    .eq("ativo", true)
+    .eq("is_combo", false);
+  const produto = (produtos ?? []).find((p: any) =>
+    SABOR_REGEX[sabor]?.test(p.nome)
+  );
+  if (!produto) return `Nao achei ${sabor} no estoque.`;
+  const novo = Math.max(0, Number(produto.estoque) + delta);
+  await supabase.from("produtos")
+    .update({ estoque: novo, disponivel: novo > 0 })
+    .eq("id", produto.id);
+  return delta >= 0
+    ? `✅ Produção registrada: +${delta} ${produto.nome}. Estoque agora: ${novo}.`
+    : `✅ Perda registrada: ${delta} ${produto.nome}. Estoque agora: ${novo}.`;
+}
+
+// Alerta de estoque baixo: 1 vez por dia, quando algum salgado esta
+// acabando (5 ou menos) com a loja aberta.
+async function alertaEstoqueBaixo(aberta: boolean | null) {
+  if (!supabase || aberta !== true) return;
+  const hoje = dataLocalLoja(new Date());
+  const { data: ja } = await supabase
+    .from("whatsapp_eventos")
+    .select("id")
+    .eq("message_id", `alerta-estoque-${hoje}`)
+    .maybeSingle();
+  if (ja) return;
+  const { data: produtos } = await supabase
+    .from("produtos")
+    .select("nome, estoque")
+    .eq("ativo", true)
+    .eq("is_combo", false)
+    .eq("controla_estoque", true);
+  const baixos = (produtos ?? []).filter((p: any) =>
+    /coxinha|risole|enroladinho|apolo/i.test(p.nome) &&
+    Number(p.estoque) <= 5
+  );
+  if (!baixos.length) return;
+  await supabase.from("whatsapp_eventos").insert({
+    message_id: `alerta-estoque-${hoje}`,
+    telefone: OWNER_NUMBER,
+    tipo_mensagem: "sistema",
+    texto: "alerta de estoque baixo",
+    payload: {},
+    erro: "alerta_estoque",
+  });
+  await alertOwner(
+    `⚠️ Delícia Coxi's — estoque baixo: ${
+      baixos.map((p: any) => `${p.nome} (${p.estoque})`).join(", ")
+    }. Produz mais ou me avisa: "produzi 30 coxinha".`,
+  );
+}
+
+// Etapa 6: fechamento de caixa do dia (comando "fechamento").
+async function fechamentoHoje(): Promise<string> {
+  if (!supabase) return "Banco indisponivel.";
+  const shifted = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const inicio = new Date(Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+    4,
+    0,
+    0,
+  )).toISOString();
+  const { data: pedidos } = await supabase
+    .from("pedidos")
+    .select("numero, tipo, total, valor_pago, forma_pagamento, status")
+    .gte("created_at", inicio)
+    .neq("status", "cancelado");
+  const lista = pedidos ?? [];
+  const delivery = lista.filter((p: any) => p.tipo === "pedido");
+  const encomendas = lista.filter((p: any) => p.tipo === "encomenda");
+  const soma = (arr: any[], campo: string) =>
+    arr.reduce((a, p) => a + Number(p[campo] ?? 0), 0);
+  const vendido = soma(lista, "total");
+  const recebido = soma(lista, "valor_pago");
+  const { data: pagamentos } = await supabase
+    .from("pagamentos")
+    .select("valor, forma")
+    .gte("created_at", inicio);
+  const porForma = (forma: string) =>
+    (pagamentos ?? []).filter((p: any) => p.forma === forma)
+      .reduce((a: number, p: any) => a + Number(p.valor), 0);
+  const pendentes = lista.filter((p: any) =>
+    Number(p.total) - Number(p.valor_pago) > 0.01
+  );
+  return [
+    `🧾 Fechamento de hoje — Delícia Coxi's`,
+    `Delivery: ${delivery.length} pedidos, ${brl(soma(delivery, "total"))}`,
+    `Encomendas: ${encomendas.length}, ${brl(soma(encomendas, "total"))}`,
+    `Vendido no dia: ${brl(vendido)}`,
+    `Recebido: ${brl(recebido)} (Pix ${brl(porForma("pix"))}, dinheiro ${
+      brl(porForma("dinheiro"))
+    })`,
+    `Pendente de hoje: ${brl(vendido - recebido)}${
+      pendentes.length
+        ? ` (${pendentes.map((p: any) => "#" + p.numero).join(", ")})`
+        : ""
+    }`,
+  ].join("\n");
+}
+
+// Encomenda de lanchonete avisada pelo dono: "15 coxinha e 10 apolo pra
+// Pamonharia, pagamento depois". Domingo e so encomenda (sem delivery);
+// quem avisa e o dono, a atendente registra no painel a R$ 4,00 o salgado,
+// separado do delivery de R$ 6,00.
+const LANCHONETES: Record<string, { nome: string; telefone: string }> = {
+  pamonharia: { nome: "Pamonharia", telefone: "559584204589" },
+  fatinha: { nome: "Fatinha Lanches", telefone: "559591512835" },
+  jeferson: { nome: "Padaria Deus é Fiel", telefone: "559591473691" },
+  padaria: { nome: "Padaria Deus é Fiel", telefone: "559591473691" },
+};
+
+async function registrarEncomendaDono(t: string): Promise<string | null> {
+  if (!supabase) return null;
+  const cliKey = Object.keys(LANCHONETES).find((k) => t.includes(k));
+  if (!cliKey) return null;
+  const sabores: Record<string, number> = {};
+  const re = /(\d+)\s*(coxinha|risole|enroladinho|apolo|carne)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(t)) !== null) {
+    sabores[m[2]] = (sabores[m[2]] ?? 0) + Number(m[1]);
+  }
+  const qtdTotal = Object.values(sabores).reduce((a, q) => a + q, 0);
+  const pareceEncomenda = /encomenda|salgados? pra|pra (a )?(pamonharia|fatinha|jeferson|padaria)/.test(t);
+  if (!pareceEncomenda && qtdTotal === 0) return null;
+  const cli = LANCHONETES[cliKey];
+  if (qtdTotal === 0) {
+    return `Pra registrar a encomenda da ${cli.nome}, me manda os sabores assim: "15 coxinha e 10 apolo pra ${cli.nome}, pagamento depois".`;
+  }
+  const pago = /\bpago\b|\bpagou\b|ja pagou/.test(t);
+  const forma = /pix/.test(t)
+    ? "pix"
+    : /dinheiro/.test(t)
+    ? "dinheiro"
+    : "fiado";
+  const total = qtdTotal * 4;
+  const { data: cliente } = await supabase
+    .from("clientes")
+    .select("id, nome")
+    .eq("telefone_digitos", cli.telefone)
+    .maybeSingle();
+  // Trava de duplicata: mesma encomenda (cliente, total e itens exatos)
+  // ja registrada hoje nao entra de novo (ex.: comando repetido no echo).
+  const deslocado = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const inicioDia = new Date(Date.UTC(
+    deslocado.getUTCFullYear(), deslocado.getUTCMonth(), deslocado.getUTCDate(), 4, 0, 0,
+  )).toISOString();
+  const { data: deHoje } = await supabase
+    .from("pedidos")
+    .select("id, numero")
+    .eq("tipo", "encomenda")
+    .eq("telefone", cli.telefone)
+    .eq("total", total)
+    .gte("created_at", inicioDia)
+    .neq("status", "cancelado");
+  for (const existente of deHoje ?? []) {
+    const { data: itensExistentes } = await supabase
+      .from("pedido_itens")
+      .select("nome, quantidade")
+      .eq("pedido_id", existente.id);
+    const mapa: Record<string, number> = {};
+    for (const i of itensExistentes ?? []) {
+      const sabor = Object.keys(SABOR_REGEX).find((k) => SABOR_REGEX[k].test(i.nome));
+      if (sabor) mapa[sabor] = (mapa[sabor] ?? 0) + Number(i.quantidade);
+    }
+    const igual = Object.keys(sabores).length === Object.keys(mapa).length &&
+      Object.entries(sabores).every(([k, q]) => mapa[k] === q);
+    if (igual) {
+      return `✅ Essa encomenda ja esta registrada: #${existente.numero}, ${cli.nome}, ${qtdTotal} salgados, total ${brl(total)}. Nao dupliquei.`;
+    }
+  }
+  // Regra do dono: se faltar estoque pra encomenda, aumenta antes.
+  const { data: produtosEstoque } = await supabase
+    .from("produtos")
+    .select("id, nome, estoque, controla_estoque")
+    .eq("ativo", true)
+    .eq("is_combo", false);
+  for (const [sabor, q] of Object.entries(sabores)) {
+    const prod = (produtosEstoque ?? []).find((x: any) => SABOR_REGEX[sabor]?.test(x.nome));
+    if (prod?.controla_estoque && Number(prod.estoque) < q) {
+      await supabase.from("produtos")
+        .update({ estoque: q, disponivel: true })
+        .eq("id", prod.id);
+    }
+  }
+  const { data: pedido, error } = await supabase
+    .from("pedidos")
+    .insert({
+      tipo: "encomenda",
+      origem: "admin",
+      canal_origem: "whatsapp",
+      cliente_id: cliente?.id ?? null,
+      cliente_nome: cliente?.nome ?? cli.nome,
+      telefone: cli.telefone,
+      modalidade: "retirada",
+      subtotal: total,
+      total,
+      valor_pago: pago && forma !== "fiado" ? total : 0,
+      forma_pagamento: forma,
+      status: "aguardando",
+      observacoes: "Encomenda registrada pelo dono via WhatsApp.",
+    })
+    .select("id, numero")
+    .single();
+  if (error || !pedido) {
+    return `Não consegui registrar a encomenda da ${cli.nome}: ${error?.message ?? "erro no banco"}.`;
+  }
+  const { data: produtos } = await supabase
+    .from("produtos")
+    .select("id, nome")
+    .eq("ativo", true)
+    .eq("is_combo", false);
+  const itens = Object.entries(sabores).map(([sabor, q]) => {
+    const p = (produtos ?? []).find((x: any) => SABOR_REGEX[sabor]?.test(x.nome));
+    return {
+      pedido_id: pedido.id,
+      produto_id: p?.id ?? null,
+      nome: p?.nome ?? sabor,
+      quantidade: q,
+      preco_unitario: 4,
+      subtotal: q * 4,
+    };
+  });
+  await supabase.from("pedido_itens").insert(itens);
+  if (pago && forma !== "fiado") {
+    await supabase.from("pagamentos").insert({
+      pedido_id: pedido.id,
+      cliente_id: cliente?.id ?? null,
+      valor: total,
+      forma,
+      tipo: "recebimento",
+    });
+  }
+  const resumo = Object.entries(sabores).map(([s, q]) => `${q} ${s}`).join(", ");
+  return `✅ Encomenda #${pedido.numero} registrada: ${cli.nome}, ${resumo} (${qtdTotal} salgados), total ${brl(total)}, ${
+    pago && forma !== "fiado"
+      ? `pago no ${forma}`
+      : forma === "fiado"
+      ? "pagamento depois (pendente)"
+      : `pagamento ${forma} pendente`
+  }. Já está no painel.`;
+}
+
+// Executa um comando do dono (mesma logica pro numero pessoal e pro
+// echo do aplicativo). Retorna a resposta e o marcador pro log, ou
+// null se o texto nao for comando conhecido.
+async function executarComandoDono(
+  text: string,
+): Promise<{ resposta: string; erro: string } | null> {
+  const cmdIa = comandoIa(text);
+  if (cmdIa) {
+    await supabase!.from("configuracoes")
+      .update({ ia_ativa: cmdIa === "ligar" })
+      .eq("id", 1);
+    return {
+      resposta: cmdIa === "ligar"
+        ? "🤖 IA ligada! Voltei a atender os clientes no WhatsApp. Pra pausar, manda: desliga a ia"
+        : "⏸️ IA pausada! Não respondo mais os clientes — você assume o atendimento. Seus comandos continuam funcionando. Pra voltar, manda: liga a ia",
+      erro: "comando_dono",
+    };
+  }
+  const cmd = comandoDono(text);
+  if (cmd) {
+    if (cmd === "fechar") {
+      await supabase!.from("configuracoes")
+        .update({ loja_aberta: false, loja_abertura_manual: false })
+        .eq("id", 1);
+    } else {
+      await supabase!.from("configuracoes")
+        .update({ loja_aberta: true, loja_abertura_manual: true })
+        .eq("id", 1);
+    }
+    return {
+      resposta: cmd === "fechar"
+        ? "🔒 Fechado! Hoje a loja não abre. Vou avisar os clientes e oferecer agendar. Amanhã volta ao horário normal sozinha. Pra reabrir hoje, manda: vamos abrir"
+        : "🔓 Aberto! Loja funcionando agora. Vou atender os clientes normalmente. Pra fechar, manda: hoje não vamos abrir",
+      erro: cmd === "fechar" ? "dono_fechou" : "dono_abriu",
+    };
+  }
+  const t = text.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").trim();
+  const prod = t.match(
+    /(?:produzi|fiz|producao de?)\s+(\d+)\s+(coxinha|risole|enroladinho|apolo|carne)/,
+  );
+  const perda = t.match(
+    /(?:perdi|estragou|perda de?)\s+(\d+)\s+(coxinha|risole|enroladinho|apolo|carne)/,
+  );
+  let resposta = "";
+  if (prod) {
+    resposta = await ajustarEstoqueDono(prod[2], Number(prod[1]));
+  } else if (perda) {
+    resposta = await ajustarEstoqueDono(perda[2], -Number(perda[1]));
+  } else if (/^estoque/.test(t)) {
+    resposta = await estoqueTexto();
+  } else if (/fechamento|caixa de hoje|quanto vendeu/.test(t)) {
+    resposta = await fechamentoHoje();
+  } else {
+    resposta = await registrarEncomendaDono(t) ?? "";
+  }
+  return resposta ? { resposta, erro: "comando_dono" } : null;
+}
+
+// Echo do aplicativo so vira comando se comecar com "Robozinho".
+// Devolve o texto do comando sem o prefixo, ou null pra ignorar.
+function comandoDoEcho(text: string): string | null {
+  const limpo = String(text ?? "").trim();
+  const normalizado = limpo.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (!/^robozinho\b/.test(normalizado)) return null;
+  const resto = limpo.replace(/^\s*robozinho\b[\s:,-]*/i, "").trim();
+  return resto || null;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  // Verificacao inicial do webhook feita pelo painel Meta.
+  if (req.method === "GET") {
+    const url = new URL(req.url);
+    const mode = url.searchParams.get("hub.mode");
+    const token = url.searchParams.get("hub.verify_token");
+    const challenge = url.searchParams.get("hub.challenge");
+    if (
+      mode === "subscribe" && token && VERIFY_TOKEN &&
+      token === VERIFY_TOKEN && challenge
+    ) {
+      return new Response(challenge, {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    }
+    return new Response("Verificação inválida", { status: 403 });
+  }
+
+  if (req.method !== "POST") return json({ error: "Método não permitido" }, 405);
+  if (!supabase) return json({ error: "Supabase secrets não configurados" }, 500);
+
+  const rawBody = await req.text();
+  const signatureOk = await validMetaSignature(
+    rawBody,
+    req.headers.get("x-hub-signature-256"),
+  );
+  if (!signatureOk) return json({ error: "Assinatura Meta inválida" }, 401);
+
+  let payload: any;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return json({ error: "JSON inválido" }, 400);
+  }
+
+  const messages: any[] = [];
+  const echoes: any[] = [];
+  for (const entry of payload.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field === "smb_message_echoes") {
+        for (const echo of change.value?.message_echoes ?? []) {
+          echoes.push({ echo, metadata: change.value?.metadata ?? {} });
+        }
+        continue;
+      }
+      // So o campo messages vira atendimento; history, state_sync e
+      // outros campos de coexistencia sao ignorados em silencio.
+      if (change.field && change.field !== "messages") continue;
+      for (const message of change.value?.messages ?? []) {
+        messages.push({ message, contacts: change.value?.contacts ?? [] });
+      }
+    }
+  }
+
+  // Comando do dono pelo proprio numero da loja: o que ele envia pelo
+  // aplicativo WhatsApp Business volta aqui como echo. So age com o
+  // prefixo "Robozinho"; o resto e conversa normal e nao e registrado.
+  for (const item of echoes) {
+    const e = item.echo;
+    const echoId = String(e.id ?? "");
+    const de = String(e.from ?? "").replace(/\D/g, "");
+    const textoEcho = e.type === "text" ? String(e.text?.body ?? "") : "";
+    const comando = textoEcho ? comandoDoEcho(textoEcho) : null;
+    if (!echoId || !comando) continue;
+    // Remetente tem que ser o numero da loja (com ou sem o 9).
+    if (!de.endsWith(STORE_NUMBER.slice(-8))) continue;
+    const pnid = String(item.metadata?.phone_number_id ?? "");
+    if (pnid && WA_PHONE_NUMBER_ID && pnid !== WA_PHONE_NUMBER_ID) continue;
+    // Comando velho (sync/retry antigo) nao executa.
+    const tsEcho = Number(e.timestamp ?? 0);
+    if (tsEcho && Date.now() / 1000 - tsEcho > 60 * 60) continue;
+
+    const { error: echoInsertError } = await supabase.from("whatsapp_eventos")
+      .insert({
+        message_id: echoId,
+        telefone: OWNER_NUMBER,
+        tipo_mensagem: "smb_echo",
+        texto: textoEcho,
+        payload: { echo: e, field: "smb_message_echoes" },
+      });
+    if (echoInsertError?.code === "23505") continue; // dedupe
+    if (echoInsertError) {
+      console.error("Falha ao registrar echo:", echoInsertError.message);
+      continue;
+    }
+    try {
+      const resultado = await executarComandoDono(comando);
+      const resposta = resultado?.resposta ??
+        "🤖 Nao entendi o comando. Exemplos: \"Robozinho estoque\", \"Robozinho monta pedido Jeferson padaria, 20 coxinha, pagamento pendente\", \"Robozinho fechamento\".";
+      // Confirmacao sempre em texto, so pro pessoal do dono.
+      await sendWhatsAppText(OWNER_NUMBER, resposta);
+      await supabase.from("whatsapp_eventos")
+        .update({
+          processado_em: new Date().toISOString(),
+          erro: resultado?.erro ?? "comando_dono",
+          payload: { echo: e, field: "smb_message_echoes", reply: resposta },
+        })
+        .eq("message_id", echoId);
+    } catch (err) {
+      console.error("Comando via echo falhou:", err);
+      await supabase.from("whatsapp_eventos")
+        .update({ erro: "skip:echo_falhou" })
+        .eq("message_id", echoId);
+      await alertOwner(
+        "⚠️ Robozinho: nao consegui executar seu comando pelo numero da loja. Manda de novo do seu pessoal pra loja, por favor.",
+      );
+    }
+  }
+
+  for (const item of messages) {
+    const m = item.message;
+    const phone = String(m.from ?? "").replace(/\D/g, "");
+    const messageId = String(m.id ?? "");
+    const type = String(m.type ?? "unknown");
+    const buttonReply = type === "interactive"
+      ? m.interactive?.button_reply
+      : null;
+    const nomeCliente = String(item.contacts?.[0]?.profile?.name ?? "").trim();
+    const primeiroNome = nomeCliente.split(/\s+/)[0] ?? "";
+    let text = type === "text"
+      ? String(m.text?.body ?? "")
+      : buttonReply
+      ? String(buttonReply.title ?? "")
+      : "";
+    if (type === "audio") text = "[áudio do cliente]";
+    if (type === "image") {
+      text = m.image?.caption ? `[foto] ${m.image.caption}` : "[foto do cliente]";
+    }
+    if (type === "location") {
+      text =
+        `[localização] ${m.location?.latitude},${m.location?.longitude} ${m.location?.address ?? ""}`
+          .trim();
+    }
+    const mediaId = type === "audio"
+      ? String(m.audio?.id ?? "")
+      : type === "image"
+      ? String(m.image?.id ?? "")
+      : "";
+    // Toque em botao de sugestao vira a pergunta correspondente.
+    let question = buttonReply
+      ? (BUTTON_QUESTIONS[String(buttonReply.id ?? "")] ?? text)
+      : text;
+    if (type === "audio") {
+      question =
+        "O cliente mandou este audio no WhatsApp da loja. Entenda o que ele disse e responda como atendente, seguindo todas as regras. Se o audio nao tiver a ver com a loja, responda somente [SILENCIO].";
+    }
+    if (type === "image") {
+      question =
+        "O cliente mandou esta foto no WhatsApp da loja." +
+        (m.image?.caption ? ` Legenda da foto: "${m.image.caption}".` : "") +
+        " Se for comprovante de Pix ou pagamento, leia o valor e responda confirmando o RECEBIMENTO do comprovante (sem dizer que o pagamento foi aprovado; quem confirma e o dono) e termine a resposta com [ALERTA_DONO]. Se for outra coisa relacionada a loja, responda ajudando. Se nao tiver a ver com a loja, responda somente [SILENCIO].";
+    }
+    if (!phone || !messageId) continue;
+
+    const { error: insertError } = await supabase.from("whatsapp_eventos")
+      .insert({
+        message_id: messageId,
+        telefone: phone,
+        tipo_mensagem: type,
+        texto: text || null,
+        payload: { message: m, contacts: item.contacts },
+      });
+
+    // Unique message_id evita responder duas vezes quando a Meta reenvia.
+    if (insertError?.code === "23505") continue;
+    if (insertError) {
+      console.error("Falha ao registrar mensagem:", insertError.message);
+      continue;
+    }
+
+    const skip = async (reason: string) => {
+      await supabase.from("whatsapp_eventos")
+        .update({ erro: `skip:${reason}` })
+        .eq("message_id", messageId);
+    };
+
+    try {
+      // Texto, botao, audio, foto e localizacao ganham resposta.
+      const tiposOk = type === "text" || buttonReply || type === "audio" ||
+        type === "image" || type === "location";
+      if (!tiposOk || !text.trim()) {
+        await skip("nao_texto");
+        continue;
+      }
+      // Mensagem velha (fora da janela de 24h) nao se responde.
+      const ts = Number(m.timestamp ?? 0);
+      if (ts && Date.now() / 1000 - ts > 24 * 60 * 60) {
+        await skip("mensagem_velha");
+        continue;
+      }
+      // Contato pessoal: nunca responder como loja.
+      if (await isIgnoredContact(phone)) {
+        await skip("contato_pessoal");
+        continue;
+      }
+      // Dono mandou audio: transcreve pra reconhecer o comando falado.
+      let donoVeioAudio = false;
+      if (phone === OWNER_NUMBER && type === "audio" && mediaId) {
+        const midiaDono = await downloadMedia(mediaId);
+        const transcricao = midiaDono ? await transcreverAudio(midiaDono) : "";
+        if (transcricao) {
+          text = transcricao;
+          question = transcricao;
+          donoVeioAudio = true;
+        }
+      }
+      // Comando do dono pelo WhatsApp pessoal (mesma logica do echo).
+      // Aceita com ou sem o prefixo "Robozinho".
+      if (phone === OWNER_NUMBER && (type === "text" || donoVeioAudio)) {
+        const comandoTexto = comandoDoEcho(text) ?? text;
+        const resultado = await executarComandoDono(comandoTexto);
+        if (resultado) {
+          await markRead(messageId);
+          if (donoVeioAudio) await responderDonoAudio(phone, resultado.resposta);
+          else await sendWhatsAppText(phone, resultado.resposta);
+          await supabase.from("whatsapp_eventos")
+            .update({
+              processado_em: new Date().toISOString(),
+              erro: resultado.erro,
+              payload: {
+                message: m,
+                contacts: item.contacts,
+                reply: resultado.resposta,
+              },
+            })
+            .eq("message_id", messageId);
+          continue;
+        }
+      }
+      // IA pausada pelo dono: nao responde cliente (ele assumiu).
+      // Comandos do dono ja foram tratados acima e continuam valendo.
+      if (phone !== OWNER_NUMBER && !await iaAtiva()) {
+        await skip("ia_pausada");
+        continue;
+      }
+      // Teto anti-irritacao / anti-loop.
+      if (await repliesLastHour(phone) >= MAX_REPLIES_PER_HOUR) {
+        await skip("teto_respostas");
+        continue;
+      }
+
+      await markRead(messageId);
+
+      // Localizacao do cliente: confirma e manda pro dono com o mapa.
+      if (type === "location") {
+        const lat = m.location?.latitude;
+        const lng = m.location?.longitude;
+        const ack = "Recebi sua localização 📍 Obrigado! É só finalizar o pedido pelo link que a gente entrega aí.";
+        await sendWhatsAppText(phone, ack);
+        await alertOwner(
+          `📍 Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) mandou a localização: https://maps.google.com/?q=${lat},${lng}` +
+            (m.location?.address ? `\nEndereço: ${m.location.address}` : ""),
+        );
+        await supabase.from("whatsapp_eventos")
+          .update({
+            processado_em: new Date().toISOString(),
+            erro: "alerta_dono",
+            payload: { message: m, contacts: item.contacts, reply: ack },
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
+
+      const [contexto, historico] = await Promise.all([
+        lojaContexto(phone, primeiroNome),
+        historicoConversa(phone, messageId),
+      ]);
+      alertaEstoqueBaixo(contexto.aberta).catch(() => {});
+
+      // Primeira saudacao do dia: cumprimenta e mostra os botoes de
+      // sugestao, pra o cliente saber o que pode pedir. Nao repete.
+      if (!buttonReply && type === "text" && isGreeting(text) &&
+        await repliesToday(phone) === 0) {
+        const oi = primeiroNome ? `Oi, ${primeiroNome}!` : "Oi!";
+        const body = contexto.aberta === false
+          ? `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Agora estamos fechados — funcionamos de segunda a sábado, das 14:40 às 17:00. Posso ajudar?`
+          : `${oi} Sou o robozinho atendente da Delícia Coxi's 🤖🍗 Como posso ajudar?`;
+        await sendWhatsAppButtons(phone, body);
+        await supabase.from("whatsapp_eventos")
+          .update({
+            processado_em: new Date().toISOString(),
+            erro: null,
+            payload: {
+              message: m,
+              contacts: item.contacts,
+              reply:
+                `${body} [botões: Ver cardápio | Preços e combos | Fazer pedido]`,
+            },
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
+
+      // Audio/foto: baixa a midia pra IA entender.
+      let media: { base64: string; mime: string } | null = null;
+      if (mediaId) {
+        media = await downloadMedia(mediaId);
+        if (!media) {
+          await skip("midia_falhou");
+          continue;
+        }
+      }
+
+      const reply = await askGemini(contexto.texto, historico, question, media);
+
+      if (!reply || reply.includes("[SILENCIO]")) {
+        await skip("ia_silencio");
+        continue;
+      }
+
+      // Assunto da loja que ela nao sabe: silencio pro cliente, aviso pro dono.
+      if (reply.includes("[CHAMAR_DONO]")) {
+        if (!await alertedRecently(phone)) {
+          await alertOwner(
+            `🔔 Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) escreveu: "${text}". A atendente não soube responder. Responde ele no WhatsApp da loja.`,
+          );
+        }
+        await supabase.from("whatsapp_eventos")
+          .update({
+            processado_em: new Date().toISOString(),
+            erro: "alerta_dono",
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
+
+      const alerta = reply.includes("[ALERTA_DONO]");
+      let cleanReply = reply.replace(/\[ALERTA_DONO\]/g, "").trim();
+
+      // Etapa 3: bloco [PEDIDO] = cliente confirmou; cria no banco.
+      let pedidoCriado: { numero: number; total: number } | null = null;
+      let pedidoFalhou = "";
+      const bloco = cleanReply.match(/\[PEDIDO\]([\s\S]*?)\[\/PEDIDO\]/);
+      if (bloco) {
+        cleanReply = cleanReply.replace(bloco[0], "").trim();
+        try {
+          if (contexto.aberta === false) throw new Error("loja fechada agora");
+          const dados = JSON.parse(bloco[1]);
+          const criado = await criarPedidoChat(phone, dados);
+          pedidoCriado = criado;
+          cleanReply +=
+            `\n\n✅ Pedido #${criado.numero} confirmado! Total dos itens: ${brl(criado.total)} (taxa de entrega conforme o endereço, o dono confirma).` +
+            (String(dados.pagamento).toLowerCase() === "pix"
+              ? "\nPix: adevaldomarques90@gmail.com (ADEVALDO MARQUES DA SILVA). Manda o comprovante aqui depois de pagar 📸"
+              : "");
+          await alertOwner(
+            `🛎️ Delícia Coxi's — PEDIDO NOVO pelo WhatsApp #${criado.numero}: ${dados.nome} (${phone}), ${criado.resumo}, total ${brl(criado.total)}, ${dados.pagamento}. Endereço: ${dados.rua}, ${dados.numero ?? ""}, ${dados.bairro}${dados.referencia ? ` (${dados.referencia})` : ""}. Já caiu no painel.`,
+          );
+        } catch (e) {
+          pedidoFalhou = e instanceof Error ? e.message : String(e);
+          cleanReply +=
+            "\n\nNão consegui registrar o pedido agora 😕 Já avisei o dono, ele confirma com você por aqui.";
+          await alertOwner(
+            `⚠️ Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) confirmou um pedido pelo chat, mas não registrou: ${pedidoFalhou}. Olha a conversa no WhatsApp da loja e monta pra ele.`,
+          );
+        }
+      }
+      if (!cleanReply) cleanReply = "Pedido recebido! 🍗";
+      const respostaEmAudio = await responderCliente(
+        phone,
+        cleanReply,
+        type === "audio",
+      );
+
+      // Quer pedir e a loja esta aberta: pede a localizacao em seguida.
+      let pediuLocalizacao = false;
+      const querPedir = String(buttonReply?.id ?? "") === "sug_pedido" ||
+        /quero (fazer )?(um )?pedido|fazer pedido|pedir agora/i.test(question);
+      if (querPedir && contexto.aberta !== false) {
+        try {
+          await sendLocationRequest(phone);
+          pediuLocalizacao = true;
+        } catch (e) {
+          console.error("Pedido de localizacao falhou:", e);
+        }
+      }
+
+      if (alerta && !pedidoCriado && !pedidoFalhou &&
+        !await alertedRecently(phone)) {
+        await alertOwner(
+          `🔔 Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) escreveu: "${text}". A atendente respondeu, mas precisa de você. Olha a conversa no WhatsApp da loja.`,
+        );
+      }
+
+      await supabase.from("whatsapp_eventos")
+        .update({
+          processado_em: new Date().toISOString(),
+          erro: (alerta || pedidoCriado || pedidoFalhou)
+            ? "alerta_dono"
+            : null,
+          payload: {
+            message: m,
+            contacts: item.contacts,
+            reply: cleanReply +
+              (respostaEmAudio ? " [resposta em áudio]" : "") +
+              (pediuLocalizacao ? " [pediu localização]" : "") +
+              (pedidoCriado ? ` [pedido #${pedidoCriado.numero} criado]` : "") +
+              (pedidoFalhou ? ` [pedido falhou: ${pedidoFalhou}]` : ""),
+          },
+        })
+        .eq("message_id", messageId);
+    } catch (error) {
+      // IA ou envio falhou: silencio. O dono ve a mensagem no aplicativo
+      // e responde ele mesmo. Nada de texto fixo de reserva.
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("Falha na Fase 2B:", message);
+      await supabase.from("whatsapp_eventos")
+        .update({ erro: message })
+        .eq("message_id", messageId);
+    }
+  }
+
+  return json({ received: true, messages: messages.length });
+});
