@@ -1575,6 +1575,8 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- perdi N sabor",
     "- monta pedido CLIENTE, N sabor, N sabor, pagamento pix|dinheiro|pendente (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha; encomenda de lanchonete)",
     "- no pedido do CLIENTE atualiza pagamento pix|dinheiro|pendente",
+    "- manda foto do pedido do CLIENTE pra ela (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha)",
+    "IMPORTANTE: 'monta pedido do CLIENTE, N sabor, pagamento pendente' e encomenda NOVA (monta pedido), NUNCA atualizacao de pagamento.",
     "Entenda erros de portugues, abreviacoes e numeros por extenso (dez = 10). Nao invente quantidade, sabor, cliente nem pagamento que ele nao disse: se faltar dado essencial, responda DESCONHECIDO.",
     `Comando do dono: "${text}"`,
   ].join("\n");
@@ -1863,7 +1865,7 @@ async function registrarEncomendaDono(t: string): Promise<string | null> {
     sabores[m[2]] = (sabores[m[2]] ?? 0) + Number(m[1]);
   }
   const qtdTotal = Object.values(sabores).reduce((a, q) => a + q, 0);
-  const pareceEncomenda = /encomenda|salgados? pra|pra (a )?(pamonharia|fatinha|jeferson|padaria)/.test(t);
+  const pareceEncomenda = /encomenda|monta|montar|registra|salgados? pra|pra (a )?(pamonharia|fatinha|jeferson|padaria)/.test(t);
   if (!pareceEncomenda && qtdTotal === 0) return null;
   const cli = LANCHONETES[cliKey];
   if (qtdTotal === 0) {
@@ -1987,6 +1989,12 @@ async function registrarEncomendaDono(t: string): Promise<string | null> {
 // "no pedido da Fatinha atualiza pagamento Pix" (comando do dono).
 async function atualizarPagamentoDono(t: string): Promise<string | null> {
   if (!supabase) return null;
+  // "monta pedido da Pamonharia, 10 coxinha, pagamento pendente" e
+  // encomenda NOVA, nao atualizacao da anterior (erro 2026-12-12 16:19,
+  // mexeu na #395). Com monta/registra ou itens com quantidade, quem
+  // trata e registrarEncomendaDono.
+  if (/monta|montar|registra|registrar|nova encomenda|novo pedido/.test(t)) return null;
+  if (/\d+\s*(coxinha|risole|enroladinho|apolo|carne)/.test(t)) return null;
   if (!/atualiza|atualizar|baixa|pagou|pagamento/.test(t)) return null;
   const cliKey = Object.keys(LANCHONETES).find((k) => t.includes(k));
   if (!cliKey) return null;
@@ -1999,15 +2007,25 @@ async function atualizarPagamentoDono(t: string): Promise<string | null> {
     : null;
   if (!forma) return null;
   const cli = LANCHONETES[cliKey];
-  const { data: pedido } = await supabase
+  // Baixa (pix/dinheiro): regra do dono, quitar a pendente MAIS ANTIGA
+  // primeiro. Voltar pra pendente/fiado: a mais recente.
+  let consulta = supabase
     .from("pedidos")
     .select("id, numero, total, valor_pago, forma_pagamento, status, cliente_id")
     .eq("tipo", "encomenda")
     .eq("telefone", cli.telefone)
-    .neq("status", "cancelado")
-    .order("numero", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .neq("status", "cancelado");
+  if (forma !== "fiado") {
+    consulta = consulta.order("numero", { ascending: true });
+  } else {
+    consulta = consulta.order("numero", { ascending: false });
+  }
+  const { data: candidatas } = await consulta.limit(20);
+  const pedido = forma !== "fiado"
+    ? ((candidatas ?? []).find((x: any) =>
+        Number(x.total) - Number(x.valor_pago ?? 0) > 0.01) ??
+      (candidatas ?? [])[(candidatas ?? []).length - 1] ?? null)
+    : ((candidatas ?? [])[0] ?? null);
   if (!pedido) return `Não achei encomenda da ${cli.nome} no painel.`;
   const total = Number(pedido.total);
   const pagoAntes = Number(pedido.valor_pago ?? 0);
@@ -2034,6 +2052,73 @@ async function atualizarPagamentoDono(t: string): Promise<string | null> {
   return forma === "fiado"
     ? `✅ Encomenda #${pedido.numero} da ${cli.nome}: pagamento atualizado pra pendente, total ${brl(total)}.`
     : `✅ Encomenda #${pedido.numero} da ${cli.nome}: pagamento atualizado pra ${forma}, ${brl(total)} pago. Falta R$ 0,00.`;
+}
+
+
+// "manda foto do pedido da Pamonharia pra ela de hoje" (dono, 2026-12-12
+// 16:21 — antes nao entendia). Manda a imagem do pedido confirmado com
+// legenda completa (numero, itens, total, pago/falta) pra lanchonete e
+// confirma pro dono. Pedido de hoje; se nao houver hoje, o mais recente.
+async function enviarFotoPedidoDono(t: string): Promise<string | null> {
+  if (!supabase) return null;
+  if (!/(manda|envia|manda foto|envia foto)/.test(t) || !/foto|imagem/.test(t)) {
+    return null;
+  }
+  const cliKey = Object.keys(LANCHONETES).find((k) => t.includes(k));
+  if (!cliKey) return null;
+  const cli = LANCHONETES[cliKey];
+  const deslocado = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  const inicioDia = new Date(Date.UTC(
+    deslocado.getUTCFullYear(), deslocado.getUTCMonth(), deslocado.getUTCDate(), 4, 0, 0,
+  )).toISOString();
+  let { data: pedido } = await supabase
+    .from("pedidos")
+    .select("id, numero, total, valor_pago, forma_pagamento, status, created_at")
+    .eq("tipo", "encomenda")
+    .eq("telefone", cli.telefone)
+    .neq("status", "cancelado")
+    .gte("created_at", inicioDia)
+    .order("numero", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!pedido) {
+    const r = await supabase
+      .from("pedidos")
+      .select("id, numero, total, valor_pago, forma_pagamento, status, created_at")
+      .eq("tipo", "encomenda")
+      .eq("telefone", cli.telefone)
+      .neq("status", "cancelado")
+      .order("numero", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    pedido = r.data;
+  }
+  if (!pedido) return `Não achei encomenda da ${cli.nome} no painel pra mandar a foto.`;
+  const { data: itens } = await supabase
+    .from("pedido_itens")
+    .select("nome, quantidade, subtotal")
+    .eq("pedido_id", pedido.id);
+  const linhas = (itens ?? [])
+    .filter((i: any) => !/componente/i.test(i.nome))
+    .map((i: any) => `${i.quantidade}x ${i.nome} — ${brl(Number(i.subtotal))}`);
+  const falta = Math.max(0, Number(pedido.total) - Number(pedido.valor_pago ?? 0));
+  const legenda = [
+    `Encomenda #${pedido.numero} — ${cli.nome}`,
+    ...linhas,
+    `Total: ${brl(Number(pedido.total))}`,
+    falta > 0.01 ? `Pendente: ${brl(falta)}` : "Pago ✅",
+  ].join("\n");
+  await graphPost({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: cli.telefone,
+    type: "image",
+    image: {
+      link: "https://delicia-coxis-loja.pages.dev/figurinha-pedido-confirmado.jpg",
+      caption: legenda,
+    },
+  });
+  return `✅ Foto da encomenda #${pedido.numero} enviada pra ${cli.nome}: total ${brl(Number(pedido.total))}${falta > 0.01 ? `, pendente ${brl(falta)}` : ", pago"}.`;
 }
 
 // Executa um comando do dono (mesma logica pro numero pessoal e pro
@@ -2123,8 +2208,9 @@ async function executarComandoDono(
   } else if (/^(pedido|encomenda)\s*#?\s*(\d+)$/.test(t)) {
     resposta = await pedidoNumeroTexto(Number(t.match(/(\d+)$/)![1]));
   } else {
-    resposta = await atualizarPagamentoDono(t) ??
-      await registrarEncomendaDono(t) ?? "";
+    resposta = await enviarFotoPedidoDono(t) ??
+      await registrarEncomendaDono(t) ??
+      await atualizarPagamentoDono(t) ?? "";
   }
   if (resposta) return { resposta, erro: "comando_dono" };
   // Cerebro: linguagem livre -> IA traduz -> codigo executa validado.
