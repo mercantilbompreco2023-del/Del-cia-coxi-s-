@@ -1165,6 +1165,33 @@ async function handler(req: Request): Promise<Response> {
   }
   if (body?.aviso_status) return await avisoStatus(body, req);
   if (body?.mensagem_cliente) return await mensagemCliente(body, req);
+  if (body?.transcrever_audio) {
+    const auth = req.headers.get("authorization") ?? "";
+    const token = auth.replace(/^Bearer\s+/i, "");
+    if (!token || token.length < 40) return json({ erro: "sem-login" }, 401);
+    try {
+      const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${token}` } });
+      if (!u.ok) return json({ erro: "sem-login" }, 401);
+    } catch { return json({ erro: "sem-login" }, 401); }
+    const audio = String(body.transcrever_audio.audio ?? "");
+    const mimeA = String(body.transcrever_audio.mime ?? "audio/webm").split(";")[0];
+    if (!audio || audio.length > 2400000 || !/^audio\//.test(mimeA)) return json({ erro: "audio-invalido" }, 400);
+    const ipA = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "sem-ip";
+    if (!rateOk("audio:" + ipA)) return json({ erro: "muito-audio" }, 429);
+    try {
+      if (!GEMINI_API_KEY) throw new Error("sem chave");
+      const r = await geminiFetch("generateContent", { method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [
+          { inlineData: { mimeType: mimeA, data: audio } },
+          { text: "Transcreva exatamente o que a pessoa falou em portugues brasileiro. Responda SOMENTE com a transcricao, sem aspas e sem explicacao. Se nao houver fala, responda vazio." },
+        ] }], generationConfig: { maxOutputTokens: 300 } }) });
+      if (!r.ok) throw new Error(`gemini ${r.status}`);
+      const data = await r.json();
+      const texto = data?.candidates?.[0]?.content?.parts?.map((x: any) => x.text ?? "").join("").trim() ?? "";
+      return json({ texto: texto.slice(0, 600) });
+    } catch { return json({ erro: "indisponivel" }, 503); }
+  }
   if (body?.tts_jarvis || body?.tts_delicia) return await ttsJarvis(body, req);
   if (body?.jarvis) return await jarvisAdm(body, req);
   // Visao Inteligente do ADM (Delicia AI 2.0): exige login do dono
