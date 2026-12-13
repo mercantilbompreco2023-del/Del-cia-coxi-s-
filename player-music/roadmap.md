@@ -1,0 +1,34 @@
+# Roadmap
+- [x] v29: privacidade/termos atualizados e acessíveis em Configurações; confirmação de direitos antes de publicar música; Android sem backup automático, sem tráfego claro e FileProvider restrito ao próprio aplicativo; versão 1.25.
+- [x] Corrigir importação React no hook móvel e erros atuais das capas; prévia sem erros, build OK e 73 testes aprovados; entrega ZIP/CSV v27.
+- [x] Lembrar música, fila e posição ao reabrir; opção salva, 73 testes aprovados e retomada confirmada no navegador; entrega v27. Publicação e teste Android físico pendentes.
+- [x] Gerar APK 1.12 com assinatura idêntica à v5; montagem Android e 69 testes aprovados; entrega APK v6 e projeto/relatório v26. Teste físico e publicação das últimas telas pendentes.
+- [x] Login fácil por link de e-mail implementado; conta conectada restaurada e teste da solicitação sem senha. Recebimento do link depende de acesso ao e-mail.
+- [x] Salvar áudio na conta sem apagar cópia local; foto/vídeo local e sequência explícita; navegador autenticado e 69 testes aprovados; entrega v25.
+- [x] Conferir commit ce2a6f6 incluído na versão posterior; opção de segundo plano salva, integração de mídia com testes simulados, prévia sem erros, 62 testes aprovados e entrega v24.
+- [x] Conferir commit 97ce987e incluído na versão posterior, pastas por cantor e físicas sem colisão de nomes, reprodução e prévia: 59 testes aprovados, build OK, entrega v23.
+- [x] Gerar APK do Player Music
+- [x] Versão Android nativa: serviço de mídia em primeiro plano, notificação de mídia, controles na tela bloqueada
+- [x] Importar pasta completa no APK (seletor de pasta nativo)
+- [x] Mostrar cartões de pastas salvas na Biblioteca e verificar após reabrir
+- [x] Entregar código atualizado e planilha de alterações
+- [x] Cartão Ouvir por pasta, reprodução aleatória, testes e entrega v9
+- [x] Corrigir recusas de áudio com tipo genérico e leitura sem resposta na importação
+- [x] Exportar lista de pastas e músicas em CSV e verificar arquivo baixado
+- [x] Entregar projeto e planilha v10; identificar pendências no Android real
+- [x] Implementar persistência e verificação de permissões das pastas Android
+- [x] Gerar APK atualizado com a nova assinatura autorizada; certificado distinto do APK anterior confirmado
+- [ ] Verificar importação, exportação e restauração em Android físico (depende de aparelho)
+- [x] Entregar chave nova, APK, projeto e planilha atualizados
+- [x] Criar novo ícone do Player Music e incluir no Android e no aplicativo web
+- [x] Gerar playlist por descrição com AI Gateway usando somente faixas da biblioteca
+- [x] Ocultar selo do Lovable e assinar "Feito por Adevaldo Marques" no app e no site publicado
+- [x] Login válido: entrar com e-mail/senha funciona; cadastro exige e-mail real com confirmação
+- [x] Acesso de administrador concedido ao login do proprietário
+- [x] Importação de pasta confirmada no navegador; "Selecionar todas" e ações em lote na Biblioteca
+- [x] Lista de pastas e músicas salva na conta: restaurar em outro celular sem perder nada
+- [x] Atualização automática: o APK abre o app publicado, então as novidades chegam sozinhas ao abrir
+- [x] Tela inicial no estilo da referência roxa: player, atalhos, artistas, playlists e navegação; verificar e entregar ZIP/CSV.
+- [x] Conferir commit ca35ef1a22ba32dee413662599ca479ccfc9b68f, validar expansão e reprodução das playlists, preservar azul/preto e entregar ZIP/CSV v18.
+- [x] Corrigir erro 404 em /index com redirecionamento ao início; navegador sem erros e 53 testes aprovados.
+- [x] Aplicar roxo somente no início e solicitar publicação com player e atalhos; conclusão da publicação ainda não confirmada.

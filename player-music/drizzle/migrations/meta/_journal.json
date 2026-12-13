@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1794658735235,
+      "tag": "0000_admin_cards_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794667375164,
+      "tag": "0001_library_backups",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794668314986,
+      "tag": "0002_restrict_app_settings_read",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794668745296,
+      "tag": "0003_has_role_self_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794668753021,
+      "tag": "0004_has_role_anon_policy_exec",
+      "breakpoints": true
+    }
+  ]
+}
