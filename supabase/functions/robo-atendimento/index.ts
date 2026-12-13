@@ -202,7 +202,7 @@ export function lojaAberta(
 // Aviso exato por estado (nunca mensagem errada), pelos dias/horas
 // do aplicativo: antes de abrir, depois de fechar e dia fechado.
 // Figurinha do robozinho no aviso de fim de semana (dono 2026-12-13):
-// o cardapio mostra junto do texto pra pessoa saber que e a IA.
+// o cardapio mostra depois do texto (que fecha com Mensagem automatica).
 export const FIGURINHA_ROBOZINHO =
   "https://delicia-coxis-loja.pages.dev/figurinha-robozinho.webp";
 
@@ -217,7 +217,7 @@ export function avisoHorarioLoja(
     ? "na segunda"
     : `${volta.rotulo} às ${func.abreTxt}`;
   if (diaSemana === 0 || diaSemana === 6) {
-    return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!";
+    return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática";
   }
   if (donoFechouHoje || !func.dias.includes(diaSemana)) {
     return `Oi! Hoje não teremos atendimento. Voltamos ${voltaTxt}!`;
