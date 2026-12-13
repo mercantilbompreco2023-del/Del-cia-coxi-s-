@@ -217,10 +217,10 @@ export function avisoHorarioLoja(
     ? "na segunda"
     : `${volta.rotulo} às ${func.abreTxt}`;
   if (diaSemana === 0 || diaSemana === 6) {
-    return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática";
+    return "🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá! Tudo bem?\n\n📢 HOJE NÃO ESTAMOS FUNCIONANDO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática";
   }
   if (donoFechouHoje || !func.dias.includes(diaSemana)) {
-    return `Oi! Hoje não teremos atendimento. Voltamos ${voltaTxt}!`;
+    return `Oi! Hoje não estamos funcionando. Voltamos ${voltaTxt}!`;
   }
   if (minutos < func.abreMin) {
     return `Oi! Ainda não abrimos. Abrimos hoje às ${func.abreTxt}!`;
@@ -472,7 +472,7 @@ function promptSistema(
       ? ""
       : ` Se precisar avisar que está fechada, use somente este texto exato, sem trocar o dia nem o horário: "${
         avisoHorarioLoja(Date.now(), func, donoFechouHoje) ||
-        `Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`
+        `Oi! Hoje não estamos funcionando. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`
       }"`),
     "Produtos e preços reais:",
     catalogo,
@@ -1205,7 +1205,7 @@ async function handler(req: Request): Promise<Response> {
       const diaSemana = lojaNow(Date.now()).diaSemana;
       return json({
         resposta: avisoHorarioLoja(Date.now(), func, donoFechouHoje) ||
-          `Oi! Hoje não teremos atendimento. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`,
+          `Oi! Hoje não estamos funcionando. Voltamos no próximo dia de funcionamento às ${func.abreTxt}!`,
         acoes: [],
         figurinha: (diaSemana === 0 || diaSemana === 6)
           ? FIGURINHA_ROBOZINHO

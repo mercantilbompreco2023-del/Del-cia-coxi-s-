@@ -810,14 +810,14 @@ export function estadoHorarioLoja(
       aberta: false,
       tipo: "fim_de_semana",
       aviso:
-        `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática`,
+        `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO ESTAMOS FUNCIONANDO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática`,
     };
   }
   if (donoFechouHoje || !func.dias.includes(agora.diaSemana)) {
     return {
       aberta: false,
       tipo: donoFechouHoje ? "dono_fechou_hoje" : "dia_fechado",
-      aviso: `${oi} Hoje não teremos atendimento. Voltamos ${voltaTxt}!`,
+      aviso: `${oi} Hoje não estamos funcionando. Voltamos ${voltaTxt}!`,
     };
   }
   if (agora.minutos < func.abreMin) {
@@ -1061,7 +1061,7 @@ function systemPrompt(contexto: string): string {
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
-    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática\" (depois vai a figurinha do robozinho; sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
+    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO ESTAMOS FUNCIONANDO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática\" (depois vai a figurinha do robozinho; sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
     "Fluxo de atendimento (regra do dono 2026-12-12), nesta ordem, uma pergunta por vez e sem repetir o que ja foi dito/mostrado nesta conversa:",
     "- Passo 1 - saudacao por horario com o primeiro nome do cliente (ex.: 'Boa tarde, Maria!'; sem nome, so 'Boa tarde!'). Passo 2 - em seguida, 'Confira nosso cardapio:' com o cardapio do fluxo abaixo (salgados, combos e precos, salgado e combo um por linha com linha em branco entre eles, e o link). Passo 3 - logo depois, pergunte: 'Quais salgados voce vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vao nele'. Se o cliente ja comecou escolhendo item/combo, ou se saudacao/cardapio ja foram nesta conversa, nao repita: siga do passo em que ele esta.",
@@ -1227,7 +1227,7 @@ async function avisouFechadaHoje(phone: string): Promise<boolean> {
     .order("recebido_em", { ascending: false })
     .limit(50);
   return (data ?? []).some((r: any) =>
-    /AVISO IMPORTANTE|HOJE NÃO TEREMOS ATENDIMENTO|Ainda não abrimos\. Abrimos hoje|Já fechamos hoje|Hoje não teremos atendimento/i.test(String(r.payload?.reply ?? ""))
+    /AVISO IMPORTANTE|HOJE NÃO ESTAMOS FUNCIONANDO|HOJE NÃO TEREMOS ATENDIMENTO|Ainda não abrimos\. Abrimos hoje|Já fechamos hoje|Hoje não teremos atendimento/i.test(String(r.payload?.reply ?? ""))
   );
 }
 
