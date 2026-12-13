@@ -222,6 +222,34 @@ async function sendWhatsAppText(to: string, body: string) {
   });
 }
 
+// Figurinha do robozinho no aviso de fim de semana (dono 2026-12-13):
+// a pessoa ve que quem responde e a IA. Vai a figurinha e depois o
+// texto aprovado, com o nome. Se a figurinha falhar, o texto sai igual.
+const FIGURINHA_ROBOZINHO =
+  "https://delicia-coxis-loja.pages.dev/figurinha-robozinho.webp";
+async function sendWhatsAppSticker(to: string, link: string) {
+  if (!WA_ACCESS_TOKEN || !WA_PHONE_NUMBER_ID) {
+    throw new Error("Credenciais do WhatsApp nao configuradas.");
+  }
+  return graphPost({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "sticker",
+    sticker: { link },
+  });
+}
+async function enviarAvisoFechada(to: string, aviso: string, tipo: string) {
+  if (tipo === "fim_de_semana") {
+    try {
+      await sendWhatsAppSticker(to, FIGURINHA_ROBOZINHO);
+    } catch (_) {
+      // Figurinha e enfeite: nunca trava o aviso.
+    }
+  }
+  await sendWhatsAppText(to, aviso);
+}
+
 async function markRead(messageId: string) {
   try {
     await graphPost({
@@ -2595,7 +2623,7 @@ Deno.serve(async (req) => {
           continue;
         }
         const aviso = contexto.estado.aviso;
-        await sendWhatsAppText(phone, aviso);
+        await enviarAvisoFechada(phone, aviso, contexto.estado.tipo);
         await supabase.from("whatsapp_eventos")
           .update({
             processado_em: new Date().toISOString(),
@@ -2622,7 +2650,11 @@ Deno.serve(async (req) => {
             await skip("fechada_ja_avisou");
             continue;
           }
-          await sendWhatsAppText(phone, contexto.estado.aviso);
+          await enviarAvisoFechada(
+            phone,
+            contexto.estado.aviso,
+            contexto.estado.tipo,
+          );
           await supabase.from("whatsapp_eventos")
             .update({
               processado_em: new Date().toISOString(),
