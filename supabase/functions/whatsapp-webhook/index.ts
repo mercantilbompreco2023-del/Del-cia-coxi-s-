@@ -39,7 +39,32 @@ const WA_ACCESS_TOKEN = Deno.env.get("WHATSAPP_ACCESS_TOKEN") ?? "";
 const WA_PHONE_NUMBER_ID = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") ?? "";
 const GRAPH_VERSION = Deno.env.get("META_GRAPH_VERSION") ?? "v27.0";
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
-const GEMINI_MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
+// IA UNICA: modelo mais inteligente disponivel SEM custo extra
+// (free tier, sem billing): Gemini 4 Hydrogen. Se a cota gratuita
+// acabar/indisponivel, cai pros proximos gratuitos (3.8 Flash ->
+// 3.5 Flash-Lite). Nunca modelo pago, nunca outra IA.
+const GEMINI_MODELOS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  Deno.env.get("GEMINI_MODEL") ?? "",
+].filter((m, i, a) => m && a.indexOf(m) === i);
+const GEMINI_MODEL = GEMINI_MODELOS[0];
+async function geminiFetch(acao: string, init: RequestInit): Promise<Response> {
+  let ultimo: Response | null = null;
+  for (const modelo of GEMINI_MODELOS) {
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:${acao}` +
+        (acao === "streamGenerateContent" ? "?alt=sse" : ""),
+      init,
+    );
+    if (r.ok) return r;
+    ultimo = r;
+    if (![400, 403, 404, 429, 500, 502, 503].includes(r.status)) return r;
+    try { await r.body?.cancel(); } catch { /* segue pro reserva gratuito */ }
+  }
+  return ultimo as Response;
+}
 // TTS do robozinho: mesma chave Gemini, modelo de voz (PCM 24kHz -> MP3).
 const GEMINI_TTS_MODEL = Deno.env.get("GEMINI_TTS_MODEL") ??
   "gemini-2.5-flash-preview-tts";
@@ -480,9 +505,7 @@ async function transcreverAudio(
 ): Promise<string> {
   if (!GEMINI_API_KEY) return "";
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
+    const response = await geminiFetch("generateContent", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -499,7 +522,7 @@ async function transcreverAudio(
               },
             ],
           }],
-          generationConfig: { temperature: 0, maxOutputTokens: 300 },
+          generationConfig: { maxOutputTokens: 300 },
         }),
       },
     );
@@ -588,9 +611,7 @@ async function processarComprovantePix(
   const media = await downloadMedia(mediaId);
   if (!media) return false;
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
+    const response = await geminiFetch("generateContent", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -607,7 +628,7 @@ async function processarComprovantePix(
               },
             ],
           }],
-          generationConfig: { temperature: 0, maxOutputTokens: 100 },
+          generationConfig: { maxOutputTokens: 100 },
         }),
       },
     );
@@ -1118,9 +1139,7 @@ async function askGemini(
     })),
     { role: "user", parts: userParts },
   ];
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-  const response = await fetch(url, {
+  const response = await geminiFetch("generateContent", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1129,7 +1148,7 @@ async function askGemini(
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt(contexto) }] },
       contents,
-      generationConfig: { temperature: 0.4, maxOutputTokens: 900 },
+      generationConfig: { maxOutputTokens: 900 },
     }),
   });
   const result: any = await response.json().catch(() => ({}));
@@ -1609,9 +1628,7 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     `Comando do dono: "${text}"`,
   ].join("\n");
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
+    const response = await geminiFetch("generateContent", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1619,7 +1636,7 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
         },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: 120 },
+          generationConfig: { maxOutputTokens: 120 },
         }),
       },
     );

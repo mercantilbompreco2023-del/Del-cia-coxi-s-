@@ -20,8 +20,32 @@
 // aqui só leitura (GET) de produtos/configuracoes/delivery_funcionamento.
 
 const GEMINI_API_KEY = (globalThis as any).Deno?.env?.get("GEMINI_API_KEY") ?? "";
-const GEMINI_MODEL = (globalThis as any).Deno?.env?.get("GEMINI_MODEL") ??
-  "gemini-3.5-flash-lite";
+// IA UNICA: modelo mais inteligente disponivel SEM custo extra
+// (free tier, sem billing): Gemini 4 Hydrogen. Se a cota gratuita
+// acabar/indisponivel, cai pros proximos gratuitos (3.8 Flash ->
+// 3.5 Flash-Lite). Nunca modelo pago, nunca outra IA.
+const GEMINI_MODELOS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  (globalThis as any).Deno?.env?.get("GEMINI_MODEL") ?? "",
+].filter((m, i, a) => m && a.indexOf(m) === i);
+const GEMINI_MODEL = GEMINI_MODELOS[0];
+async function geminiFetch(acao: string, init: RequestInit): Promise<Response> {
+  let ultimo: Response | null = null;
+  for (const modelo of GEMINI_MODELOS) {
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:${acao}` +
+        (acao === "streamGenerateContent" ? "?alt=sse" : ""),
+      init,
+    );
+    if (r.ok) return r;
+    ultimo = r;
+    if (![400, 403, 404, 429, 500, 502, 503].includes(r.status)) return r;
+    try { await r.body?.cancel(); } catch { /* segue pro reserva gratuito */ }
+  }
+  return ultimo as Response;
+}
 const SUPABASE_URL = (globalThis as any).Deno?.env?.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY =
   (globalThis as any).Deno?.env?.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -512,9 +536,7 @@ async function askGemini(
       }],
     },
   ];
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-    {
+  const r = await geminiFetch("generateContent", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -524,7 +546,6 @@ async function askGemini(
         systemInstruction: { parts: [{ text: sistema }] },
         contents,
         generationConfig: {
-          temperature: 0.4,
           maxOutputTokens: 500,
           responseMimeType: "application/json",
         },
@@ -556,9 +577,7 @@ async function visaoAdm(
     : tipo === "produto"
     ? "Descreva o produto/salgado da foto: o que parece ser, aparencia, ponto de fritura e qualquer problema visivel. Nao invente sabor que nao da pra ver."
     : "Descreva o que esta na foto de forma util pra loja de salgados, sem inventar o que nao da pra ver.";
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-    {
+  const r = await geminiFetch("generateContent", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -580,7 +599,7 @@ async function visaoAdm(
             { text: pergunta || "Analise esta foto, chefe." },
           ],
         }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 500 },
+        generationConfig: { maxOutputTokens: 500 },
       }),
     },
   );
@@ -934,8 +953,9 @@ async function jarvisAdm(body: any, req: Request): Promise<Response> {
   const sistema = [
     "Você é a Delícia AI (a Coxi's), assistente pessoal do Adevaldo, dono da Delícia Coxi's em Mucajaí. É a MESMA IA existente do aplicativo — não é outra IA. Personalidade: feminina, simpática, inteligente, atenciosa, comunicativa e natural, como uma assistente de verdade conversando em português brasileiro informal quando ele estiver informal, e profissional quando o assunto for cliente ou administração.",
     "Converse sobre QUALQUER assunto: cumprimentos, brincadeiras, dúvidas, opiniões, explicações e mudança de assunto. Entenda o significado e o contexto da conversa inteira, não só palavras-chave. Não repita frases prontas, não responda sempre no mesmo formato: às vezes curta, às vezes detalhada, às vezes com uma pergunta de esclarecimento. Chame de chefe só quando soar natural, sem repetir em toda frase.",
+    "APRENDIZADO AUTORIZADO: você aprende com as conversas e correções DELE — histórico e memória abaixo são o que já foi autorizado. Só peça memoria_aprender quando ele mandar explicitamente lembrar, guardar ou corrigir algo; conversa comum NÃO vira memória sozinha. Correção dele vence memória antiga. Nunca guarde senha, token ou chave.",
     "Use o histórico e a memória autorizada abaixo para não perguntar de novo o que já foi dito. Se a referência for ambígua (ex.: 'aquele cliente', 'avisa que já saiu' sem pedido claro no contexto), pergunte qual é, citando as opções reais do contexto quando existirem. Conversa administrativa é separada da conversa com clientes: nunca misture.",
-    "FERRAMENTAS REAIS do aplicativo: quando a resposta depender de dado atual da loja ou de uma ação preparável, NÃO invente e NÃO responda o dado de cabeça — peça a ferramenta no campo ferramenta e o aplicativo executa, verifica e te devolve o resultado. Ferramentas: estoque, pedidos, vendas, devedores, relatorio_dia, alertas, organizar_dia, previsao, analise_faltando, sugestoes, planejamento, memoria_buscar, figurinha_preparar (prepara peça, não envia), mensagem_preparar (prepara cartão de confirmação no WhatsApp, nada sai sem o toque dele; em args.texto coloque a instrução completa com cliente e recado resolvidos pelo contexto). Para conversa comum, opinião ou explicação geral, ferramenta = null e responda direto.",
+    "FERRAMENTAS REAIS do aplicativo: quando a resposta depender de dado atual da loja ou de uma ação preparável, NÃO invente e NÃO responda o dado de cabeça — peça a ferramenta no campo ferramenta e o aplicativo executa, verifica e te devolve o resultado. Ferramentas: estoque, pedidos, vendas, devedores, relatorio_dia, alertas, organizar_dia, previsao, analise_faltando, sugestoes, planejamento, memoria_buscar, memoria_aprender (SÓ quando ele pedir explicitamente pra lembrar/guardar/corrigir; em args.texto a informação exata), figurinha_preparar (prepara peça, não envia), mensagem_preparar (prepara cartão de confirmação no WhatsApp, nada sai sem o toque dele; em args.texto coloque a instrução completa com cliente e recado resolvidos pelo contexto). Para conversa comum, opinião ou explicação geral, ferramenta = null e responda direto.",
     ferramentaResultado
       ? "RESULTADO VERIFICADO DA FERRAMENTA " + ferramentaResultado.tipo + " (executada agora no aplicativo):\n" + ferramentaResultado.resultado + "\nAgora responda naturalmente usando SOMENTE esse resultado para os números/fatos da loja, sem pedir outra ferramenta e sem afirmar nada além do resultado."
       : "Se pedir ferramenta, a resposta deve ser uma frase curta e natural avisando que vai conferir/preparar (ex.: 'Deixa eu olhar o estoque pra você…'), sem inventar o resultado.",
@@ -949,7 +969,7 @@ async function jarvisAdm(body: any, req: Request): Promise<Response> {
     "CONTEXTO REAL (aplicativo/ERP/banco): " + contextoTxt,
     stream
       ? "Responda em texto puro, sem JSON e sem markdown pesado."
-      : 'Responda SOMENTE JSON válido, sem markdown: {"resposta":"texto natural","ferramenta":{"tipo":"estoque|pedidos|vendas|devedores|relatorio_dia|alertas|organizar_dia|previsao|memoria_buscar|figurinha_preparar|mensagem_preparar|analise_faltando|sugestoes|planejamento","args":{"texto":"instrução resolvida pelo contexto"}}|null,"plano":["etapa"],"acao_sugerida":null} — ferramenta null em conversa comum; plano só se for planejamento.',
+      : 'Responda SOMENTE JSON válido, sem markdown: {"resposta":"texto natural","ferramenta":{"tipo":"estoque|pedidos|vendas|devedores|relatorio_dia|alertas|organizar_dia|previsao|memoria_buscar|memoria_aprender|figurinha_preparar|mensagem_preparar|analise_faltando|sugestoes|planejamento","args":{"texto":"instrução resolvida pelo contexto"}}|null,"plano":["etapa"],"acao_sugerida":null} — ferramenta null em conversa comum; plano só se for planejamento.',
   ].join("\n");
   const contents = [
     ...historico.map((h: any) => ({
@@ -961,15 +981,13 @@ async function jarvisAdm(body: any, req: Request): Promise<Response> {
   if (!GEMINI_API_KEY) return json({ erro: "indisponivel" }, 503);
   try {
     if (stream) {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse`,
-        {
+      const r = await geminiFetch("streamGenerateContent", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: sistema }] },
             contents,
-            generationConfig: { temperature: 0.7, maxOutputTokens: 900 },
+            generationConfig: { maxOutputTokens: 900 },
           }),
         },
       );
@@ -1014,16 +1032,13 @@ async function jarvisAdm(body: any, req: Request): Promise<Response> {
         },
       });
     }
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
+    const r = await geminiFetch("generateContent", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: sistema }] },
           contents,
           generationConfig: {
-            temperature: 0.7,
             maxOutputTokens: 900,
             responseMimeType: "application/json",
           },
