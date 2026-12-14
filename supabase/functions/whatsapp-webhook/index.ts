@@ -78,6 +78,23 @@ const OWNER_NUMBER = "559591687494";
 // mandar sem o 9: 55 95 8412-2885.
 const STORE_NUMBER = "559584122885";
 const MAX_REPLIES_PER_HOUR = 15;
+// Controle de conversas em tempo real (2026-12-13): mensagens rapidas do
+// mesmo cliente sao agrupadas numa resposta so. Intervalo configuravel
+// por secret AGRUPAR_MS (padrao 4s; 0 desliga o agrupamento).
+const AGRUPAR_MS = Math.max(0, Math.min(15000,
+  Number(Deno.env.get("AGRUPAR_MS") ?? "4000") || 0));
+// Decisao pura do agrupamento (testavel sem cliente): esta mensagem cede
+// a vez se chegou outra mais nova do mesmo cliente ainda nao processada.
+export function deveAgrupar(
+  minhaRecebidaEm: string,
+  outras: { recebido_em: string; processado_em?: string | null; erro?: string | null }[],
+): boolean {
+  const minha = Date.parse(minhaRecebidaEm);
+  return outras.some((o) =>
+    Date.parse(o.recebido_em) > minha && !o.processado_em &&
+    !(o.erro ?? "").startsWith("skip:")
+  );
+}
 const LINK_PEDIDO = "https://delicia-coxis-loja.pages.dev";
 
 // Cardapio ditado pelo dono (mesmo texto que ele manda hoje).
@@ -1101,6 +1118,7 @@ function systemPrompt(contexto: string): string {
     "- Curto e direto, como atendente no WhatsApp. Portugues simples, sem formalidade e sem textao. Uma unica mensagem resolve: nao mande varias seguidas.",
     "- Responda SO o que o cliente perguntou, somente quando necessario. Nao inicie conversa, nao mande saudacao repetida, propaganda ou promocao nao pedida, nao cobre resposta e nao repita informacao, cardapio ou resumo que ja deu nesta conversa.",
     "- Pergunte somente o indispensavel, uma pergunta por vez, e nunca pergunte de novo o que o cliente ja informou. Entenda resposta curta (sim, nao, so isso, pode ser) pelo contexto. Depois de responder, aguarde o cliente.",
+    "- Controle de silencio: uma resposta por conjunto de mensagens. Se o cliente mandou varias mensagens seguidas, elas se complementam (ex.: 'Quero 10 salgados' + '5 coxinhas e 5 risoles' = um pedido so): responda uma vez considerando tudo, sem repetir pergunta ja respondida por ele. Silencio do cliente nunca e motivo pra mandar propaganda, cobranca ou 'ainda esta interessado?'.",
     "- Nao ofereca produto repetidamente nem informacao nao pedida, salvo pra evitar erro no pedido. Pouco emoji.",
     "- Se pedirem o cardapio, mande exatamente o texto do cardapio abaixo, sem mudar nada.",
     "- Se o cliente quiser pedir (ou tocar em 'Fazer pedido') sem ja ter escolhido, siga o fluxo do dono acima: saudacao (se ainda nao houve), 'Confira nosso cardapio:' com o cardapio do fluxo e a pergunta dos salgados/combo. Nao repita cardapio ja mostrado nesta conversa.",
@@ -2564,7 +2582,18 @@ Deno.serve(async (req) => {
       });
 
     // Unique message_id evita responder duas vezes quando a Meta reenvia.
-    if (insertError?.code === "23505") continue;
+    // Registra a duplicada bloqueada (id sintetico) pro painel contar.
+    if (insertError?.code === "23505") {
+      await supabase.from("whatsapp_eventos").insert({
+        message_id: `dup-${messageId}-${Date.now()}`,
+        telefone: phone,
+        tipo_mensagem: "sistema",
+        texto: null,
+        payload: { duplicada_de: messageId, intencao: "duplicada", canal: "delivery" },
+        erro: "duplicada_bloqueada",
+      });
+      continue;
+    }
     if (insertError) {
       console.error("Falha ao registrar mensagem:", insertError.message);
       continue;
@@ -2675,6 +2704,43 @@ Deno.serve(async (req) => {
       if (await repliesLastHour(phone) >= MAX_REPLIES_PER_HOUR) {
         await skip("teto_respostas");
         continue;
+      }
+
+      // Agrupar mensagens rapidas + claim idempotente: espera o
+      // intervalo e, se chegou mensagem mais nova do mesmo cliente
+      // ainda nao processada, esta cede a vez (a mais nova responde
+      // uma vez so, com esta no historico). Claim marca 'processando'
+      // so se ninguem pegou antes (fila por conversa, sem duplicar).
+      if (AGRUPAR_MS > 0 && (type === "text" || type === "audio" || buttonReply)) {
+        await new Promise((r) => setTimeout(r, AGRUPAR_MS));
+        const { data: minha } = await supabase.from("whatsapp_eventos")
+          .select("recebido_em").eq("message_id", messageId).maybeSingle();
+        const { data: outras } = await supabase.from("whatsapp_eventos")
+          .select("message_id, recebido_em, processado_em, erro")
+          .eq("telefone", phone)
+          .neq("message_id", messageId)
+          .in("tipo_mensagem", ["text", "audio", "interactive"])
+          .gte("recebido_em", new Date(Date.now() - 60000).toISOString())
+          .order("recebido_em", { ascending: false })
+          .limit(10);
+        if (minha && deveAgrupar(minha.recebido_em, outras ?? [])) {
+          await supabase.from("whatsapp_eventos")
+            .update({
+              erro: "skip:agrupada",
+              payload: { message: m, contacts: item.contacts, agrupada: true, intencao: classificarIntencao(text, type), canal: "delivery" },
+            })
+            .eq("message_id", messageId);
+          continue;
+        }
+      }
+      {
+        const { data: claim } = await supabase.from("whatsapp_eventos")
+          .update({ erro: "processando" })
+          .eq("message_id", messageId)
+          .is("processado_em", null)
+          .is("erro", null)
+          .select("message_id");
+        if (!claim?.length) continue; // ja pega/processada: idempotente
       }
 
       await markRead(messageId);
