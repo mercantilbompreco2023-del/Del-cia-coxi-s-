@@ -1110,6 +1110,8 @@ function systemPrompt(contexto: string): string {
     "- Chame o cliente pelo primeiro nome de vez em quando, sem exagerar.",
     "- Se perguntarem do pedido (status, se ja saiu, se chegou): responda usando os pedidos recentes deste numero nos dados acima. Se nao houver pedido neste numero, peca o numero do pedido ou o nome usado na compra.",
     "- Reclamacao ou problema com pedido ja feito: peca desculpa em uma frase curta, diga que o dono ja responde pessoalmente e termine a resposta com [ALERTA_DONO].",
+    "- Vendas: sugira no maximo UMA combinacao por vez, somente com item DISPONIVEL nos dados acima; se o item pedido estiver indisponivel, avise e ofereca alternativa disponivel parecida. Combo personalizado = soma dos precos reais do cardapio, sem desconto inventado. Cliente indeciso: ajude com uma sugestao curta (ex.: combo pelo tamanho da fome) e uma pergunta. Nunca ofereca salgado de carne nem preco de lanchonete (R$ 4,00) no delivery: canais separados, delivery e R$ 6,00/combos do cardapio.",
+    "- Se o cliente pedir pra falar com o dono/atendente humano, responda curto que ja chamou o dono e termine com [ALERTA_DONO]. Reclamacao: desculpa curta, dono responde pessoalmente, [ALERTA_DONO].",
     "- Se for assunto da loja mas voce nao souber responder, responda somente: [CHAMAR_DONO]",
     "- Se a mensagem nao tiver nada a ver com a loja (assunto pessoal, engano, corrente, propaganda), responda somente: [SILENCIO]",
     "",
@@ -1260,6 +1262,28 @@ async function isIgnoredContact(phone: string): Promise<boolean> {
   return !!data;
 }
 
+// Atendimento/vendas (2026-12-13): intencao de cada mensagem, gravada
+// no payload do evento pra relatorio comercial real (sem inventar).
+export function classificarIntencao(texto: string, tipo = "text"): string {
+  const t = String(texto ?? "").toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (tipo === "image") return "imagem_comprovante";
+  if (tipo === "audio") return "audio";
+  if (tipo === "location") return "localizacao";
+  if (/falar com (o )?(dono|atendente|humano|pessoa|responsavel)|quero (um )?humano|atendimento humano|chama o dono/.test(t)) return "humano";
+  if (/reclam|veio errado|faltou|frio|atrasou|demorou|problema|nao gostei|estragado/.test(t)) return "reclamacao";
+  if (/agend|amanha|para as \d|pras \d/.test(t)) return "agendamento";
+  if (/meu pedido|status|saiu|chegou|cade|onde esta|ja vem/.test(t)) return "status";
+  if (/cardapio|menu|o que (tem|vende)|quais salgados/.test(t)) return "cardapio";
+  if (/quanto|preco|valor|taxa|entrega|horario|abre|fecha|pix|troco|pagamento/.test(t)) return "duvida";
+  if (/quero|pedido|combo|coxinha|risole|enroladinho|apolo|pepsi|bare|coca|manda|separa/.test(t)) return "pedido";
+  if (/^(oi|ola|bom dia|boa tarde|boa noite|eai)\b/.test(t.trim())) return "saudacao";
+  return "outro";
+}
+export function pediuHumano(texto: string): boolean {
+  return classificarIntencao(texto) === "humano";
+}
+
 // Etapa 3: pedido montado pelo chat. A IA coleta e o cliente confirma;
 // aqui o pedido e validado com os precos do banco e criado pela mesma
 // funcao do link (criar_pedido_publico_automatico), que confere horario,
@@ -1307,7 +1331,7 @@ async function criarPedidoChat(
 
   const { data: produtos } = await supabase
     .from("produtos")
-    .select("id, nome, preco, is_combo, ativo")
+    .select("id, nome, preco, is_combo, ativo, disponivel, estoque, controla_estoque")
     .eq("ativo", true);
   if (!produtos?.length) throw new Error("catalogo indisponivel");
 
@@ -1315,6 +1339,14 @@ async function criarPedidoChat(
     produtos.find((p: any) => !p.is_combo && CODIGO_NOME[codigo]?.test(p.nome));
 
   let total = 0;
+  let totalSalgados = 0;
+  const necessidade = new Map<string, { nome: string; qtd: number; produto: any }>();
+  const somarNecessidade = (produto: any, qtd: number) => {
+    const atual = necessidade.get(produto.id) ??
+      { nome: produto.nome, qtd: 0, produto };
+    atual.qtd += qtd;
+    necessidade.set(produto.id, atual);
+  };
   const itensRpc: any[] = [];
   const resumoItens: string[] = [];
   for (const item of itensPedido) {
@@ -1335,6 +1367,7 @@ async function criarPedidoChat(
         const sp = saborProduto(sabor.toLowerCase());
         if (!sp) throw new Error(`sabor ${sabor} invalido`);
         componentes.push({ produto_id: sp.id, quantidade: fq * qtd });
+        somarNecessidade(sp, fq * qtd);
         somaSabores += fq;
       }
       if (somaSabores !== combo.salgados) {
@@ -1344,6 +1377,7 @@ async function criarPedidoChat(
       }
       itensRpc.push({ produto_id: produto.id, quantidade: qtd, componentes });
       total += combo.preco * qtd;
+      totalSalgados += combo.preco * qtd;
       resumoItens.push(
         `${qtd}x ${produto.nome} (${Object.entries(sabores).filter(([, q]) =>
           Number(q) > 0
@@ -1353,13 +1387,34 @@ async function criarPedidoChat(
       const produto = saborProduto(codigo);
       if (!produto) throw new Error(`item ${codigo} nao encontrado`);
       itensRpc.push({ produto_id: produto.id, quantidade: qtd, componentes: [] });
+      somarNecessidade(produto, qtd);
       total += Number(produto.preco) * qtd;
+      if (!/pepsi|bar[eé]|coca/i.test(produto.nome)) {
+        totalSalgados += Number(produto.preco) * qtd;
+      }
       resumoItens.push(`${qtd}x ${produto.nome}`);
     } else {
       throw new Error(`item desconhecido: ${codigo}`);
     }
   }
-  if (total < 21) throw new Error("abaixo do pedido minimo de R$ 21,00");
+  // Minimo e em salgados (bebida nao conta), regra do dono.
+  if (totalSalgados < 21) {
+    throw new Error("abaixo do pedido minimo de R$ 21,00 em salgados");
+  }
+  // Nao vender sem estoque/disponibilidade (conferido de novo na RPC).
+  for (const n of necessidade.values()) {
+    if (n.produto.disponivel === false) {
+      throw new Error(`${n.nome} indisponivel agora`);
+    }
+    if (
+      n.produto.controla_estoque &&
+      Number(n.produto.estoque ?? 0) < n.qtd
+    ) {
+      throw new Error(
+        `estoque insuficiente de ${n.nome} (tem ${Number(n.produto.estoque ?? 0)}, pedido ${n.qtd})`,
+      );
+    }
+  }
 
   // Protecao contra duplicar: mesmo numero, mesmo total, ultimos 3 minutos.
   const ult8 = phone.slice(-8);
@@ -2205,6 +2260,26 @@ async function executarComandoDono(
   }
   const t = text.toLowerCase().normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "").trim();
+  // Atendimento humano: dono devolve a conversa pra IA voltar a atender.
+  const devolve = t.match(
+    /(?:devolve|devolver|volta a ia|ia volta).*?(\d{10,13})/,
+  );
+  if (devolve) {
+    const fone = devolve[1].startsWith("55") ? devolve[1] : `55${devolve[1]}`;
+    await supabase!.from("whatsapp_eventos").insert({
+      message_id: `ia-devolvida-${fone}-${Date.now()}`,
+      telefone: fone,
+      tipo_mensagem: "sistema",
+      texto: "Dono devolveu a conversa pra IA",
+      erro: "ia_devolvida",
+      payload: { intencao: "humano", canal: "delivery" },
+    });
+    return {
+      resposta:
+        `🤖 Conversa do ${fone} devolvida pra IA. Volto a atender esse cliente normalmente.`,
+      erro: "comando_dono",
+    };
+  }
   const prod = t.match(
     /(?:produzi|fiz|producao de?)\s+(\d+)\s+(coxinha|risole|enroladinho|apolo|carne)/,
   );
@@ -2584,13 +2659,14 @@ Deno.serve(async (req) => {
         const desde = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
         const { data: assumiu } = await supabase
           .from("whatsapp_eventos")
-          .select("id")
+          .select("erro, recebido_em")
           .eq("telefone", phone)
-          .eq("erro", "dono_assumiu")
+          .in("erro", ["dono_assumiu", "ia_devolvida"])
           .gte("recebido_em", desde)
+          .order("recebido_em", { ascending: false })
           .limit(1)
           .maybeSingle();
-        if (assumiu) {
+        if (assumiu?.erro === "dono_assumiu") {
           await skip("dono_atendendo");
           continue;
         }
@@ -2649,6 +2725,42 @@ Deno.serve(async (req) => {
               message: m,
               contacts: item.contacts,
               reply: aviso,
+            },
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
+
+      // Atendimento humano pedido pelo cliente (loja aberta): chama o
+      // dono, pausa a IA nessa conversa por 2h (dono_assumiu) e registra.
+      // Dono devolve com: "devolve conversa <numero>".
+      if (type === "text" && pediuHumano(text)) {
+        const ack =
+          "Claro! Já chamei o dono pra te atender pessoalmente por aqui 👍";
+        await sendWhatsAppText(phone, ack);
+        if (!await alertedRecently(phone)) {
+          await alertOwner(
+            `🙋 Delícia Coxi's — ${nomeCliente || "cliente"} (${phone}) pediu atendimento humano. A IA pausou nessa conversa por 2h. Pra devolver pra IA, manda: devolve conversa ${phone}`,
+          );
+        }
+        await supabase.from("whatsapp_eventos").insert({
+          message_id: `dono-assumiu-${phone}-${Date.now()}`,
+          telefone: phone,
+          tipo_mensagem: "sistema",
+          texto: "Cliente pediu humano; IA pausada nessa conversa",
+          erro: "dono_assumiu",
+          payload: { intencao: "humano", canal: "delivery" },
+        });
+        await supabase.from("whatsapp_eventos")
+          .update({
+            processado_em: new Date().toISOString(),
+            erro: "alerta_dono",
+            payload: {
+              message: m,
+              contacts: item.contacts,
+              reply: ack,
+              intencao: "humano",
+              canal: "delivery",
             },
           })
           .eq("message_id", messageId);
@@ -2803,6 +2915,8 @@ Deno.serve(async (req) => {
               (pediuLocalizacao ? " [pediu localização]" : "") +
               (pedidoCriado ? ` [pedido #${pedidoCriado.numero} criado]` : "") +
               (pedidoFalhou ? ` [pedido falhou: ${pedidoFalhou}]` : ""),
+            intencao: classificarIntencao(text, type),
+            canal: "delivery",
           },
         })
         .eq("message_id", messageId);
