@@ -1696,6 +1696,8 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- monta pedido CLIENTE, N sabor, N sabor, pagamento pix|dinheiro|pendente (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha; encomenda de lanchonete)",
     "- no pedido do CLIENTE atualiza pagamento pix|dinheiro|pendente",
     "- manda foto do pedido do CLIENTE pra ela (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha)",
+    "- avisa CLIENTE que o pedido esta fritando (tambem: esta pronto, saiu para entrega, foi entregue, foi confirmado; CLIENTE: Jeferson padaria, Pamonharia ou Fatinha)",
+    "- coloca taxa de VALOR no pedido do CLIENTE (ex: coloca taxa de 7 no pedido da Pamonharia; 'nesse pedido' e a encomenda mais recente dela; sem valor, DESCONHECIDO)",
     "IMPORTANTE: 'monta pedido do CLIENTE, N sabor, pagamento pendente' e encomenda NOVA (monta pedido), NUNCA atualizacao de pagamento.",
     "Entenda erros de portugues, abreviacoes e numeros por extenso (dez = 10). Nao invente quantidade, sabor, cliente nem pagamento que ele nao disse: se faltar dado essencial, responda DESCONHECIDO.",
     `Comando do dono: "${text}"`,
@@ -2239,6 +2241,190 @@ async function enviarFotoPedidoDono(t: string): Promise<string | null> {
   return `✅ Foto da encomenda #${pedido.numero} enviada pra ${cli.nome}: total ${brl(Number(pedido.total))}${falta > 0.01 ? `, pendente ${brl(falta)}` : ", pago"}.`;
 }
 
+// Comandos naturais do dono (2026-12-14, prints dele):
+// "Coxi's avisa Fatinha que pedido dela esta fritando" e
+// "Coxi's coloca taxa de 7R$ nesse pedido da Pamonharia" — os dois
+// caiam em "Nao entendi o comando". "Nesse pedido" = encomenda mais
+// recente daquela lanchonete (na hora era a #406, recem-registrada).
+function clienteLanchonete(t: string) {
+  const cliKey = Object.keys(LANCHONETES).find((k) => t.includes(k));
+  return cliKey ? LANCHONETES[cliKey] : null;
+}
+
+async function pedidoEncomendaDono(
+  cli: { nome: string; telefone: string } | null,
+  numero: number | null,
+) {
+  if (!supabase || (!cli && !numero)) return null;
+  let consulta = supabase
+    .from("pedidos")
+    .select(
+      "id, numero, total, subtotal, taxa_entrega, valor_pago, forma_pagamento, status, modalidade, cliente_nome, telefone",
+    )
+    .eq("tipo", "encomenda")
+    .neq("status", "cancelado");
+  if (numero) consulta = consulta.eq("numero", numero);
+  if (cli) consulta = consulta.eq("telefone", cli.telefone);
+  const { data } = await consulta
+    .order("numero", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data ?? null;
+}
+
+function numeroPedidoNoComando(t: string): number | null {
+  const m = t.match(/(?:pedido|encomenda)\s*#?\s*(\d{3,})|#\s*(\d{3,})/);
+  return m ? Number(m[1] ?? m[2]) : null;
+}
+
+// "avisa a Fatinha que o pedido dela esta fritando" (tambem pronto,
+// saiu pra entrega, entregue, confirmado): manda mensagem curta pra
+// lanchonete, atualiza o status no painel sem regredir, e confirma
+// pro dono. Sem a palavra "pendente" na mensagem ao cliente.
+async function avisarStatusDono(t: string): Promise<string | null> {
+  if (!supabase) return null;
+  if (/foto|imagem/.test(t)) return null; // foto e do enviarFotoPedidoDono
+  if (!/(avisa|avisar|manda|mandar|diz|fala|informa|notifica)/.test(t)) {
+    return null;
+  }
+  const alvo = /saiu|a caminho|foi pra entrega|foi para entrega/.test(t)
+    ? { status: "saiu_entrega", texto: "saiu para entrega", rank: 4 }
+    : /entregue|entregou/.test(t)
+    ? { status: "entregue", texto: "foi entregue", rank: 5 }
+    : /pronto|pronta/.test(t)
+    ? { status: "pronto", texto: "está pronto", rank: 3 }
+    : /fritando|fritar|preparando|producao|separando|montando/.test(t)
+    ? {
+      status: "producao",
+      texto: /frit/.test(t) ? "está fritando" : "está sendo preparado",
+      rank: 2,
+    }
+    : /confirmado|confirmada|aceito/.test(t)
+    ? { status: "confirmado", texto: "foi confirmado", rank: 1 }
+    : null;
+  if (!alvo) return null;
+  const cli = clienteLanchonete(t);
+  const numero = numeroPedidoNoComando(t);
+  if (!cli && !numero) return null;
+  const pedido = await pedidoEncomendaDono(cli, numero);
+  const nome = cli?.nome ?? pedido?.cliente_nome ?? "cliente";
+  const telefone = cli?.telefone ?? pedido?.telefone ?? "";
+  if (!telefone) return null;
+  const rankAtual: Record<string, number> = {
+    aguardando: 0,
+    confirmado: 1,
+    producao: 2,
+    pronto: 3,
+    saiu_entrega: 4,
+    entregue: 5,
+  };
+  if (
+    pedido && alvo.rank > (rankAtual[String(pedido.status)] ?? 0)
+  ) {
+    await supabase.from("pedidos")
+      .update({ status: alvo.status })
+      .eq("id", pedido.id);
+  }
+  const saudacao = saudacaoPorHorario(lojaNow().minutos);
+  const mensagem = pedido
+    ? `${saudacao} Seu pedido #${pedido.numero} ${alvo.texto}!`
+    : `${saudacao} Seu pedido ${alvo.texto}!`;
+  try {
+    await sendWhatsAppText(telefone, mensagem);
+  } catch (err) {
+    console.error("Aviso de status pra lanchonete falhou:", err);
+    return `Não consegui avisar a ${nome} agora. Tenta de novo em instantes.`;
+  }
+  await supabase.from("whatsapp_eventos").insert({
+    message_id: `aviso-dono-${telefone}-${Date.now()}`,
+    telefone,
+    tipo_mensagem: "sistema",
+    texto: mensagem,
+    erro: "aviso_status_dono",
+    payload: { pedido: pedido?.numero ?? null, status: alvo.status },
+  }).then(() => {}, () => {});
+  return pedido
+    ? `✅ Avisei a ${nome}: pedido #${pedido.numero} ${alvo.texto}.`
+    : `✅ Avisei a ${nome}: pedido ${alvo.texto}.`;
+}
+
+// "coloca taxa de 7R$ nesse pedido da Pamonharia" (tambem "taxa de
+// entrega de R$ 7,00 no pedido #406", "adiciona 7 de taxa", "tira a
+// taxa"): grava taxa_entrega e total = subtotal + taxa no banco,
+// na encomenda mais recente da lanchonete ou no numero citado.
+async function aplicarTaxaDono(t: string): Promise<string | null> {
+  if (!supabase) return null;
+  if (!/taxa/.test(t)) return null;
+  if (
+    !/(coloca|colocar|poe|por|adiciona|adicionar|inclui|incluir|atualiza|atualizar|muda|mudar|altera|alterar|tira|tirar|remove|remover|taxa de)/.test(t)
+  ) {
+    return null;
+  }
+  const cli = clienteLanchonete(t);
+  const numero = numeroPedidoNoComando(t);
+  if (!cli && !numero) return null;
+  let taxa: number | null = null;
+  if (/(tira|tirar|remove|remover|sem)\s+(a\s+)?taxa/.test(t)) {
+    taxa = 0;
+  } else {
+    const m = t.match(
+      /taxa(?:\s+de\s+entrega)?\s*(?:de\s*)?(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)/,
+    ) ?? t.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:r\$|reais)?\s*(?:de\s+)?taxa/);
+    if (m) taxa = Number(m[1].replace(",", "."));
+    if (taxa === null) {
+      const extenso: Record<string, number> = {
+        um: 1, dois: 2, tres: 3, quatro: 4, cinco: 5,
+        seis: 6, sete: 7, oito: 8, nove: 9, dez: 10,
+      };
+      const palavra = Object.keys(extenso).find((p) =>
+        new RegExp(`taxa[^.]*\\b${p}\\b|\\b${p}\\b[^.]*taxa`).test(t)
+      );
+      if (palavra) taxa = extenso[palavra];
+    }
+  }
+  if (taxa === null || !Number.isFinite(taxa) || taxa < 0) {
+    return "Me diz o valor da taxa assim: \"coloca taxa de 7 no pedido da Pamonharia\".";
+  }
+  if (taxa > 100) {
+    return `Taxa de ${brl(taxa)} parece alta demais, não coloquei. Confere o valor e manda de novo.`;
+  }
+  const pedido = await pedidoEncomendaDono(cli, numero);
+  if (!pedido) {
+    return cli
+      ? `Não achei encomenda da ${cli.nome} no painel pra colocar a taxa.`
+      : `Não achei a encomenda #${numero} no painel pra colocar a taxa.`;
+  }
+  const nome = cli?.nome ?? pedido.cliente_nome ?? "cliente";
+  const taxaAntes = Number(pedido.taxa_entrega ?? 0);
+  const subtotal = Number(pedido.subtotal ?? 0) > 0
+    ? Number(pedido.subtotal)
+    : Number(pedido.total) - taxaAntes;
+  const novoTotal = Math.round((subtotal + taxa) * 100) / 100;
+  const { data: atualizado, error } = await supabase
+    .from("pedidos")
+    .update({
+      taxa_entrega: taxa,
+      total: novoTotal,
+      modalidade: taxa > 0 ? "delivery" : pedido.modalidade,
+    })
+    .eq("id", pedido.id)
+    .select("numero, subtotal, taxa_entrega, total, valor_pago")
+    .single();
+  if (error || !atualizado) {
+    return `Não consegui colocar a taxa no pedido #${pedido.numero}: ${error?.message ?? "erro no banco"}.`;
+  }
+  const falta = Math.max(
+    0,
+    Number(atualizado.total) - Number(atualizado.valor_pago ?? 0),
+  );
+  if (Math.abs(taxaAntes - taxa) < 0.005) {
+    return `✅ O pedido #${atualizado.numero} da ${nome} já estava com taxa de ${brl(taxa)}: total ${brl(Number(atualizado.total))}. Nada mudou.`;
+  }
+  return taxa > 0
+    ? `✅ Taxa de ${brl(taxa)} colocada no pedido #${atualizado.numero} da ${nome}: salgados ${brl(subtotal)} + taxa ${brl(taxa)} = total ${brl(Number(atualizado.total))}. Falta ${brl(falta)}.`
+    : `✅ Taxa tirada do pedido #${atualizado.numero} da ${nome}: total ${brl(Number(atualizado.total))}. Falta ${brl(falta)}.`;
+}
+
 // Executa um comando do dono (mesma logica pro numero pessoal e pro
 // echo do aplicativo). Retorna a resposta e o marcador pro log, ou
 // null se o texto nao for comando conhecido.
@@ -2346,7 +2532,12 @@ async function executarComandoDono(
   } else if (/^(pedido|encomenda)\s*#?\s*(\d+)$/.test(t)) {
     resposta = await pedidoNumeroTexto(Number(t.match(/(\d+)$/)![1]));
   } else {
+    // Ordem: foto -> avisar status -> taxa -> encomenda nova ->
+    // pagamento. "avisa que esta fritando" e "coloca taxa nesse
+    // pedido" nao podem virar encomenda nova nem atualizacao.
     resposta = await enviarFotoPedidoDono(t) ??
+      await avisarStatusDono(t) ??
+      await aplicarTaxaDono(t) ??
       await registrarEncomendaDono(t) ??
       await atualizarPagamentoDono(t) ?? "";
   }
@@ -2506,7 +2697,7 @@ Deno.serve(async (req) => {
     try {
       const resultado = await executarComandoDono(comando);
       const resposta = resultado?.resposta ??
-        "🤖 Nao entendi o comando. Exemplos: \"Coxi's estoque\", \"Coxi's monta pedido da padaria, 20 coxinha, pagamento pendente\", \"Robozinho fechamento\".";
+        "🤖 Nao entendi o comando. Exemplos: \"Coxi's estoque\", \"Coxi's monta pedido da padaria, 20 coxinha, pagamento pendente\", \"Coxi's avisa Fatinha que o pedido esta fritando\", \"Coxi's coloca taxa de 7 nesse pedido da Pamonharia\", \"Robozinho fechamento\".";
       // Confirmacao sempre em texto, so pro pessoal do dono.
       await sendWhatsAppText(OWNER_NUMBER, resposta);
       await supabase.from("whatsapp_eventos")
