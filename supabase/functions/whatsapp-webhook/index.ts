@@ -109,6 +109,21 @@ const CARDAPIO_FLUXO = "Confira nosso cardápio\n\n*SALGADOS — R$ 6,00 cada*\n
 const PERGUNTA_PEDIDO =
   "Quais salgados você vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vão nele 😊";
 
+// Cardapio completo SEMPRE em duas mensagens (correcao 2026-12-14: a IA
+// reproduzia o cardapio e cortava no Combo 06, sem Combo 07-11 e sem link).
+// Parte 1: salgados + combos Pepsi. Parte 2: combos Bare + link.
+const _corteCardapio = CARDAPIO_FLUXO.indexOf("*COMBOS COM BARÉ 1L*");
+const CARDAPIO_PARTE_1 = CARDAPIO_FLUXO.slice(0, _corteCardapio).trim();
+const CARDAPIO_PARTE_2 = CARDAPIO_FLUXO.slice(_corteCardapio).trim();
+
+function pareceCardapio(texto: string): boolean {
+  return /Confira nosso card[aá]pio|\*SALGADOS — R\$ 6,00|Combo 01 — 4 salgados/.test(texto);
+}
+function cardapioCompletoNoTexto(texto: string): boolean {
+  return texto.includes("Combo 11 — 10 salgados") &&
+    texto.includes("https://delicia-coxis-loja.pages.dev/");
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -421,12 +436,36 @@ async function enviarRespostaAudio(to: string, texto: string): Promise<boolean> 
 
 // Cliente mandou audio: responde falado; texto junto so quando tem link,
 // cardapio, resumo/confirmacao ou Pix. Falha no audio = texto como hoje.
+// Manda o cardapio aprovado inteiro, em duas mensagens, com o link no fim
+// da segunda. Prefixo curto (saudacao) vai colado na parte 1, sem repetir.
+async function enviarCardapioCompleto(
+  to: string,
+  prefixo = "",
+  comPergunta = false,
+): Promise<void> {
+  const p1 = prefixo.trim()
+    ? `${prefixo.trim()}\n\n${CARDAPIO_PARTE_1}`
+    : CARDAPIO_PARTE_1;
+  await sendWhatsAppText(to, p1);
+  await sendWhatsAppText(to, CARDAPIO_PARTE_2);
+  if (comPergunta) await sendWhatsAppText(to, PERGUNTA_PEDIDO);
+}
+
 async function responderCliente(
   to: string,
   texto: string,
   _veioAudio: boolean,
 ): Promise<boolean> {
   // Regra do dono: nunca mandar audio sozinha no WhatsApp.
+  // Trava do cardapio: se a IA tentou mandar o cardapio (inteiro ou
+  // cortado), quem manda e o texto aprovado, em duas mensagens com link.
+  if (pareceCardapio(texto)) {
+    const idx = texto.search(/Confira nosso card[aá]pio/);
+    const prefixo = idx > 0 ? texto.slice(0, idx).trim() : "";
+    const comPergunta = !/Quais salgados voc[eê] vai querer/.test(texto);
+    await enviarCardapioCompleto(to, prefixo.length <= 120 ? prefixo : "", comPergunta);
+    return false;
+  }
   await sendWhatsAppText(to, texto);
   return false;
 }
@@ -1097,7 +1136,7 @@ async function askGemini(
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt(contexto) }] },
       contents,
-      generationConfig: { maxOutputTokens: 900 },
+      generationConfig: { maxOutputTokens: 1600 },
     }),
   });
   const result: any = await response.json().catch(() => ({}));
@@ -3334,8 +3373,7 @@ Deno.serve(async (req) => {
         }
         const saudacao = saudacaoPorHorario(lojaNow().minutos, primeiroNome);
         await sendWhatsAppText(phone, saudacao);
-        await sendWhatsAppText(phone, CARDAPIO_FLUXO);
-        await sendWhatsAppText(phone, PERGUNTA_PEDIDO);
+        await enviarCardapioCompleto(phone, "", true);
         const body = `${saudacao}\n\n${CARDAPIO_FLUXO}\n\n${PERGUNTA_PEDIDO}`;
         await supabase.from("whatsapp_eventos")
           .update({

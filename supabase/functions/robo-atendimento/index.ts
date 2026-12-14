@@ -482,6 +482,21 @@ async function lerBanco(): Promise<{
   };
 }
 
+// Cardapio completo aprovado (correcao 2026-12-14: resposta cortava no
+// meio, sem Combo 07-11 e sem link). Se a IA tentar mandar o cardapio,
+// devolve este texto inteiro, sempre com o link no fim.
+const CARDAPIO_COMPLETO =
+  "Confira nosso cardápio\n\n*SALGADOS — R$ 6,00 cada*\n\nCoxinha de Frango\n\nRisole Queijo e Presunto\n\nEnroladinho de Salsicha\n\nApolo\n\nSalgado de Carne\n\n\n*COMBOS COM PEPSI 1L*\n\nCombo 01 — 4 salgados + Pepsi 1L — R$ 34,00\n\nCombo 02 — 5 salgados + Pepsi 1L — R$ 40,00\n\nCombo 03 — 6 salgados + Pepsi 1L — R$ 45,00\n\nCombo 04 — 7 salgados + Pepsi 1L — R$ 56,00\n\nCombo 05 — 8 salgados + Pepsi 1L — R$ 65,00\n\n*COMBOS COM BARÉ 1L*\n\nCombo 06 — 4 salgados + Baré 1L — R$ 32,00\n\nCombo 07 — 5 salgados + Baré 1L — R$ 38,00\n\nCombo 08 — 6 salgados + Baré 1L — R$ 43,00\n\nCombo 09 — 7 salgados + Baré 1L — R$ 48,00\n\nCombo 10 — 8 salgados + Baré 1L — R$ 53,00\n\nCombo 11 — 10 salgados + Baré 1L — R$ 63,00\n\n\n\n\nFAÇA SEU PEDIDO PELO LINK ABAIXO:\nhttps://delicia-coxis-loja.pages.dev/";
+function corrigirCardapio(resposta: string): string {
+  if (!/Confira nosso card[aá]pio|\*SALGADOS — R\$ 6,00|Combo 01 — 4 salgados/.test(resposta)) {
+    return resposta;
+  }
+  const idx = resposta.search(/Confira nosso card[aá]pio/);
+  const prefixo = idx > 0 ? resposta.slice(0, idx).trim() : "";
+  return (prefixo.length > 0 && prefixo.length <= 120 ? prefixo + "\n\n" : "") +
+    CARDAPIO_COMPLETO;
+}
+
 function promptSistema(
   produtos: Produto[],
   aberta: boolean,
@@ -549,7 +564,7 @@ async function askGemini(
         systemInstruction: { parts: [{ text: sistema }] },
         contents,
         generationConfig: {
-          maxOutputTokens: 500,
+          maxOutputTokens: 1600,
           responseMimeType: "application/json",
         },
       }),
@@ -561,7 +576,7 @@ async function askGemini(
     ?.map((p: any) => p.text ?? "").join("") ?? "";
   const parsed = JSON.parse(texto);
   return {
-    resposta: String(parsed?.resposta ?? "").slice(0, 600),
+    resposta: corrigirCardapio(String(parsed?.resposta ?? "").slice(0, 2000)),
     acoes: parsed?.acoes ?? [],
   };
 }
