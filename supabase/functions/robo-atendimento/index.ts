@@ -692,6 +692,7 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
   const pedidoId = String(body.aviso_status?.pedido_id ?? "");
   const status = String(body.aviso_status?.status ?? "");
   const textos: Record<string, string> = {
+    aguardando: "recebido, aguardando confirmacao",
     confirmado: "confirmado",
     producao: "em preparo",
     pronto: "pronto",
@@ -749,6 +750,23 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
   }
   const nome = String(pedido.cliente_nome ?? "").trim().split(" ")[0];
   const texto = `Oi${nome ? ", " + nome : ""}! Seu pedido #${pedido.numero} esta ${textos[status]}.`;
+  // Idempotencia: reserva o aviso ANTES de enviar. Com o indice unico
+  // (SQL pedidos-app-tempo-real), a segunda chamada simultanea falha aqui
+  // e nao manda duplicado. Se o envio falhar, a reserva e apagada p/ retry.
+  const reserva = await rest("whatsapp_eventos", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      telefone: fone, tipo_mensagem: "aviso_status", texto,
+      erro: `${pedido.numero}:${status}`,
+      payload: { reply: texto, pedido_id: pedido.id, status, reservado: true },
+      recebido_em: new Date().toISOString(),
+    }),
+  });
+  const reservaRow = Array.isArray(reserva?.data) ? reserva.data[0] : reserva?.data;
+  if (!reserva?.ok || !reservaRow?.id) {
+    return json({ enviado: false, motivo: "ja avisado" });
+  }
   // Controle do painel: figurinhas[status]===false desliga a imagem
   // daquele status (vai so o texto). Sem controle, imagem ligada.
   const figCtrl = body.aviso_status?.figurinhas ?? {};
@@ -760,16 +778,14 @@ async function avisoStatus(body: any, req: Request): Promise<Response | null> {
   if (!messageId) {
     messageId = await waEnviar(fone, { type: "text", text: { preview_url: false, body: texto } });
   }
-  if (!messageId) return json({ enviado: false, motivo: "falha no envio" }, 502);
-  await rest("whatsapp_eventos", {
-    method: "POST",
+  if (!messageId) {
+    await rest(`whatsapp_eventos?id=eq.${reservaRow.id}`, { method: "DELETE" });
+    return json({ enviado: false, motivo: "falha no envio" }, 502);
+  }
+  await rest(`whatsapp_eventos?id=eq.${reservaRow.id}`, {
+    method: "PATCH",
     body: JSON.stringify({
-      telefone: fone,
-      tipo_mensagem: "aviso_status",
-      texto,
-      erro: `${pedido.numero}:${status}`,
       payload: { reply: texto, pedido_id: pedido.id, status, figurinha: fig ? status : null, message_id: messageId },
-      recebido_em: new Date().toISOString(),
     }),
   });
   return json({ enviado: true, figurinha: fig ? status : null });
