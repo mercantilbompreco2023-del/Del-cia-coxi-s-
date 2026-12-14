@@ -1094,7 +1094,7 @@ function systemPrompt(contexto: string): string {
     contexto,
     "",
     "Fatos fixos da loja:",
-    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha e Apolo (tem ovo). Salgado de Carne e so para encomenda de lanchonete, nao vende no delivery.",
+    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha e Apolo (tem ovo; o nome e somente Apolo, nunca Apolo de presunto e queijo). Salgado de Carne e so para encomenda de lanchonete, nao vende no delivery. Promocao de 15 salgados e promocao de 20 salgados NAO existem mais: nunca ofereca, e se o cliente pedir, diga que nao tem e ofereca os combos do cardapio.",
     "- Pedido minimo: 3 salgados ou combo. Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade (bebida nao conta; no link, os 3 salgados sao pelo botao '3 Salgados'). Ao explicar o minimo/Especial ao cliente, use esse texto, organizado, sem voltar ao texto antigo 'Especial: 3 salgados'.",
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
