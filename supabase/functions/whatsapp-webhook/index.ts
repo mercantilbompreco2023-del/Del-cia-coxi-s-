@@ -2588,6 +2588,46 @@ function numeroPedidoNoComando(t: string): number | null {
   return m ? Number(m[1] ?? m[2]) : null;
 }
 
+// Pedido pra comando de taxa: pelo numero acha QUALQUER pedido do
+// painel (delivery ou encomenda — #408 e delivery e o comando so
+// procurava encomenda, respondendo "nao achei"); lanchonete citada
+// continua na encomenda mais recente dela; cliente delivery citado
+// pelo nome ("taxa de 2 no pedido da Maria") acha o pedido mais
+// recente dela pelo nome.
+async function pedidoTaxaDono(
+  cli: { nome: string; telefone: string } | null,
+  numero: number | null,
+  t: string,
+) {
+  if (!supabase) return null;
+  const colunas =
+    "id, numero, tipo, total, subtotal, taxa_entrega, valor_pago, forma_pagamento, status, modalidade, cliente_nome, telefone";
+  if (numero) {
+    const { data } = await supabase
+      .from("pedidos")
+      .select(colunas)
+      .eq("numero", numero)
+      .neq("status", "cancelado")
+      .maybeSingle();
+    return data ?? null;
+  }
+  if (cli) return await pedidoEncomendaDono(cli, null);
+  const m = t.match(
+    /pedido\s+(?:da|do|de)\s+([a-z][a-z ]{1,40}?)(?:\s+taxa|\s*$)/,
+  );
+  const nomeBusca = (m?.[1] ?? "").trim();
+  if (nomeBusca.length < 3) return null;
+  const { data } = await supabase
+    .from("pedidos")
+    .select(colunas)
+    .ilike("cliente_nome", `%${nomeBusca}%`)
+    .neq("status", "cancelado")
+    .order("numero", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data ?? null;
+}
+
 // "avisa a Fatinha que o pedido dela esta fritando" (tambem pronto,
 // saiu pra entrega, entregue, confirmado): manda mensagem curta pra
 // lanchonete, atualiza o status no painel sem regredir, e confirma
@@ -2673,7 +2713,7 @@ async function aplicarTaxaDono(t: string): Promise<string | null> {
   }
   const cli = clienteLanchonete(t);
   const numero = numeroPedidoNoComando(t);
-  if (!cli && !numero) return null;
+  if (!cli && !numero && !/pedido\s+(da|do|de)\s+[a-z]/.test(t)) return null;
   let taxa: number | null = null;
   if (/(tira|tirar|remove|remover|sem)\s+(a\s+)?taxa/.test(t)) {
     taxa = 0;
@@ -2699,11 +2739,13 @@ async function aplicarTaxaDono(t: string): Promise<string | null> {
   if (taxa > 100) {
     return `Taxa de ${brl(taxa)} parece alta demais, não coloquei. Confere o valor e manda de novo.`;
   }
-  const pedido = await pedidoEncomendaDono(cli, numero);
+  const pedido = await pedidoTaxaDono(cli, numero, t);
   if (!pedido) {
-    return cli
+    return numero
+      ? `Não achei o pedido #${numero} no painel pra colocar a taxa.`
+      : cli
       ? `Não achei encomenda da ${cli.nome} no painel pra colocar a taxa.`
-      : `Não achei a encomenda #${numero} no painel pra colocar a taxa.`;
+      : "Não achei esse pedido no painel pra colocar a taxa. Manda o número assim: \"coloca taxa de 2 no pedido #408\".";
   }
   const nome = cli?.nome ?? pedido.cliente_nome ?? "cliente";
   const taxaAntes = Number(pedido.taxa_entrega ?? 0);
