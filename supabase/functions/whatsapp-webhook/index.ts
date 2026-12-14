@@ -154,6 +154,8 @@ const CARDAPIO_FLUXO = [
   "",
   "Apolo",
   "",
+  "Salgado de carne",
+  "",
   "Pedido mínimo: 3 salgados ou combo",
   "",
   "Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade",
@@ -1094,7 +1096,7 @@ function systemPrompt(contexto: string): string {
     contexto,
     "",
     "Fatos fixos da loja:",
-    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha e Apolo (tem ovo; o nome e somente Apolo, nunca Apolo de presunto e queijo). Salgado de Carne e so para encomenda de lanchonete, nao vende no delivery. Promocao de 15 salgados e promocao de 20 salgados NAO existem mais: nunca ofereca, e se o cliente pedir, diga que nao tem e ofereca os combos do cardapio.",
+    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha, Apolo (tem ovo; o nome e somente Apolo, nunca Apolo de presunto e queijo) e Salgado de Carne. Carne vende no delivery por R$ 6,00 e tambem na encomenda de lanchonete por R$ 4,00, com estoques separados. Promocao de 15 salgados e promocao de 20 salgados NAO existem mais: nunca ofereca, e se o cliente pedir, diga que nao tem e ofereca os combos do cardapio.",
     "- Pedido minimo: 3 salgados ou combo. Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade (bebida nao conta; no link, os 3 salgados sao pelo botao '3 Salgados'). Ao explicar o minimo/Especial ao cliente, use esse texto, organizado, sem voltar ao texto antigo 'Especial: 3 salgados'.",
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
@@ -1103,13 +1105,13 @@ function systemPrompt(contexto: string): string {
     "",
     "Fluxo de atendimento (regra do dono 2026-12-12), nesta ordem, uma pergunta por vez e sem repetir o que ja foi dito/mostrado nesta conversa:",
     "- Passo 1 - saudacao por horario com o primeiro nome do cliente (ex.: 'Boa tarde, Maria!'; sem nome, so 'Boa tarde!'). Passo 2 - em seguida, 'Confira nosso cardapio:' com o cardapio do fluxo abaixo (salgados, combos e precos, salgado e combo um por linha com linha em branco entre eles, e o link). Passo 3 - logo depois, pergunte: 'Quais salgados voce vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vao nele'. Se o cliente ja comecou escolhendo item/combo, ou se saudacao/cardapio ja foram nesta conversa, nao repita: siga do passo em que ele esta.",
-    "- Se ele escolher combo sem dizer os sabores, pergunte so os sabores: 'Quais sabores vao nos N salgados?' listando organizado, um por linha com linha em branco: Coxinha de frango / Risole queijo e presunto / Enroladinho salsicha / Apolo. A soma dos sabores tem que bater com a quantidade do combo/Especial. Nunca pergunte 'qual combo?' sem antes mostrar o cardapio do fluxo.",
+    "- Se ele escolher combo sem dizer os sabores, pergunte so os sabores: 'Quais sabores vao nos N salgados?' listando organizado, um por linha com linha em branco: Coxinha de frango / Risole queijo e presunto / Enroladinho salsicha / Apolo / Salgado de carne. A soma dos sabores tem que bater com a quantidade do combo/Especial. Nunca pergunte 'qual combo?' sem antes mostrar o cardapio do fluxo.",
     "- Passo 4 - com os itens fechados, pergunte o endereco de entrega (rua, numero, bairro e referencia). Se faltar parte, pergunte so o que falta. Nome: use o do perfil; so pergunte se nao souber.",
     "- Passo 5 - pergunte a forma de pagamento: Pix ou dinheiro? Se dinheiro, pergunte se precisa de troco e pra quanto. Se Pix, a chave e o comprovante vao no fechamento (passo 6).",
     "- Confira o pedido minimo de R$ 21,00 em salgados e a disponibilidade nos dados acima. Se faltar salgado pro minimo, avise quanto falta antes de seguir.",
     "- Passo 6 - com tudo coletado, mostre um resumo curto (itens com sabores, total dos itens, endereco e pagamento), avise que dependendo do endereco tem taxa de entrega confirmada pelo dono, e pergunte: 'Confirma o pedido?'.",
     "- SOMENTE depois que o cliente confirmar (sim, confirma, pode mandar etc.), responda curto que esta montando o pedido e ja vai mandar pra separar (ex.: 'Prontinho! Estou montando seu pedido e ja vou mandar pra separar 🍗') e, no final da resposta, o bloco do pedido exatamente neste formato, sem texto depois dele. Se o pagamento for Pix, o sistema manda a chave e pede o comprovante junto do numero do pedido; nao repita a chave nem peca o comprovante antes da confirmacao.",
-    "- Codigos dos itens: coxinha, risole, enroladinho, apolo (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
+    "- Codigos dos itens: coxinha, risole, enroladinho, apolo, carne (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
     "- Nunca invente dado que o cliente nao deu. Se faltar alguma informacao, pergunte em vez de montar o bloco.",
     "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco. No sabado e no domingo responda somente o aviso de fechado acima, sem oferecer agendar (so anote agendamento se o cliente pedir com horario certo, terminando com [ALERTA_DONO]). Nos outros dias, ofereca agendar ou pedir no proximo horario de funcionamento.",
     "- Depois de emitir o bloco uma vez, nao emita de novo na mesma conversa, a menos que o cliente faca um pedido novo e confirme de novo.",
@@ -1128,7 +1130,7 @@ function systemPrompt(contexto: string): string {
     "- Chame o cliente pelo primeiro nome de vez em quando, sem exagerar.",
     "- Se perguntarem do pedido (status, se ja saiu, se chegou): responda usando os pedidos recentes deste numero nos dados acima. Se nao houver pedido neste numero, peca o numero do pedido ou o nome usado na compra.",
     "- Reclamacao ou problema com pedido ja feito: peca desculpa em uma frase curta, diga que o dono ja responde pessoalmente e termine a resposta com [ALERTA_DONO].",
-    "- Vendas: sugira no maximo UMA combinacao por vez, somente com item DISPONIVEL nos dados acima; se o item pedido estiver indisponivel, avise e ofereca alternativa disponivel parecida. Combo personalizado = soma dos precos reais do cardapio, sem desconto inventado. Cliente indeciso: ajude com uma sugestao curta (ex.: combo pelo tamanho da fome) e uma pergunta. Nunca ofereca salgado de carne nem preco de lanchonete (R$ 4,00) no delivery: canais separados, delivery e R$ 6,00/combos do cardapio.",
+    "- Vendas: sugira no maximo UMA combinacao por vez, somente com item DISPONIVEL nos dados acima; se o item pedido estiver indisponivel, avise e ofereca alternativa disponivel parecida. Combo personalizado = soma dos precos reais do cardapio, sem desconto inventado. Cliente indeciso: ajude com uma sugestao curta (ex.: combo pelo tamanho da fome) e uma pergunta. Nunca ofereca preco de lanchonete (R$ 4,00) no delivery: canais separados, delivery e R$ 6,00/combos do cardapio, inclusive salgado de carne.",
     "- Se o cliente pedir pra falar com o dono/atendente humano, responda curto que ja chamou o dono e termine com [ALERTA_DONO]. Reclamacao: desculpa curta, dono responde pessoalmente, [ALERTA_DONO].",
     "- Se for assunto da loja mas voce nao souber responder, responda somente: [CHAMAR_DONO]",
     "- Se a mensagem nao tiver nada a ver com a loja (assunto pessoal, engano, corrente, propaganda), responda somente: [SILENCIO]",
@@ -1294,7 +1296,7 @@ export function classificarIntencao(texto: string, tipo = "text"): string {
   if (/meu pedido|status|saiu|chegou|cade|onde esta|ja vem/.test(t)) return "status";
   if (/cardapio|menu|o que (tem|vende)|quais salgados/.test(t)) return "cardapio";
   if (/quanto|preco|valor|taxa|entrega|horario|abre|fecha|pix|troco|pagamento/.test(t)) return "duvida";
-  if (/quero|pedido|combo|coxinha|risole|enroladinho|apolo|pepsi|bare|coca|manda|separa/.test(t)) return "pedido";
+  if (/quero|pedido|combo|coxinha|risole|enroladinho|apolo|carne|pepsi|bare|coca|manda|separa/.test(t)) return "pedido";
   if (/^(oi|ola|bom dia|boa tarde|boa noite|eai)\b/.test(t.trim())) return "saudacao";
   return "outro";
 }
@@ -1324,6 +1326,7 @@ const CODIGO_NOME: Record<string, RegExp> = {
   risole: /risole/i,
   enroladinho: /enroladinho/i,
   apolo: /apolo/i,
+  carne: /carne/i,
   pepsi1l: /pepsi/i,
   bare1l: /bar[eé]/i,
   cocalata: /coca/i,
@@ -1489,42 +1492,101 @@ const SABOR_REGEX: Record<string, RegExp> = {
 
 async function estoqueTexto(): Promise<string> {
   if (!supabase) return "Banco indisponivel.";
-  const { data } = await supabase
+  // Estoque separado (dono 2026-12-14): delivery e lanchonete, sem misturar.
+  let { data, error } = await supabase
     .from("produtos")
-    .select("nome, estoque, disponivel, is_combo, controla_estoque")
+    .select(
+      "nome, estoque, disponivel, estoque_lanchonete, disponivel_lanchonete, is_combo, controla_estoque",
+    )
     .eq("ativo", true)
     .eq("is_combo", false)
     .order("nome");
+  if (error || !data) {
+    const r = await supabase
+      .from("produtos")
+      .select("nome, estoque, disponivel, is_combo, controla_estoque")
+      .eq("ativo", true)
+      .eq("is_combo", false)
+      .order("nome");
+    data = r.data as any;
+  }
   if (!data?.length) return "Sem produtos no banco.";
-  const linhas = data.map((p: any) =>
-    `• ${p.nome}: ${p.controla_estoque ? p.estoque : "sem controle"}${
-      p.disponivel ? "" : " (indisponivel)"
-    }`
+  const salgados = (data as any[]).filter((p) =>
+    /coxinha|risole|enroladinho|apolo|carne/i.test(p.nome)
   );
-  return `📦 Estoque agora:\n${linhas.join("\n")}`;
+  const bebidas = (data as any[]).filter((p) =>
+    !/coxinha|risole|enroladinho|apolo|carne/i.test(p.nome)
+  );
+  const temLanch = salgados.some((p) => p.estoque_lanchonete != null);
+  const linhasD = salgados.map((p) =>
+      `• ${p.nome}: ${p.estoque}${p.disponivel ? "" : " (indisponivel)"}`
+    );
+  bebidas.forEach((p) =>
+    linhasD.push(
+      `• ${p.nome}: ${p.controla_estoque ? p.estoque : "sem controle"}${p.disponivel ? "" : " (indisponivel)"}`,
+    )
+  );
+  let texto = `📦 Estoque DELIVERY:\n${linhasD.join("\n")}`;
+  if (temLanch) {
+    const linhasL = salgados.map((p) =>
+      `• ${p.nome}: ${p.estoque_lanchonete}${p.disponivel_lanchonete ? "" : " (indisponivel)"}`
+    );
+    texto += `\n\n📦 Estoque LANCHONETE:\n${linhasL.join("\n")}`;
+  }
+  return texto;
 }
 
 async function ajustarEstoqueDono(
   sabor: string,
   delta: number,
+  canalTexto = "",
 ): Promise<string> {
   if (!supabase) return "Banco indisponivel.";
-  const { data: produtos } = await supabase
+  // Separado sem misturar: "lanchonete/encomenda" no comando vai pra
+  // lanchonete; resto (inclusive carne) e delivery.
+  const canal = /lanchonete|encomenda/.test(canalTexto)
+    ? "lanchonete"
+    : "delivery";
+  let { data: produtos, error } = await supabase
     .from("produtos")
-    .select("id, nome, estoque")
+    .select("id, nome, estoque, estoque_lanchonete")
     .eq("ativo", true)
     .eq("is_combo", false);
+  if (error || !produtos) {
+    const r = await supabase
+      .from("produtos")
+      .select("id, nome, estoque")
+      .eq("ativo", true)
+      .eq("is_combo", false);
+    produtos = r.data as any;
+  }
   const produto = (produtos ?? []).find((p: any) =>
     SABOR_REGEX[sabor]?.test(p.nome)
   );
   if (!produto) return `Nao achei ${sabor} no estoque.`;
+  const temColL = (produto as any).estoque_lanchonete != null;
+  if (canal === "lanchonete" && temColL) {
+    const novo = Math.max(
+      0,
+      Number((produto as any).estoque_lanchonete) + delta,
+    );
+    await supabase.from("produtos")
+      .update({ estoque_lanchonete: novo, disponivel_lanchonete: novo > 0 })
+      .eq("id", produto.id);
+    return delta >= 0
+      ? `✅ Produção registrada (lanchonete): +${delta} ${produto.nome}. Estoque da lanchonete agora: ${novo}.`
+      : `✅ Perda registrada (lanchonete): ${delta} ${produto.nome}. Estoque da lanchonete agora: ${novo}.`;
+  }
   const novo = Math.max(0, Number(produto.estoque) + delta);
   await supabase.from("produtos")
     .update({ estoque: novo, disponivel: novo > 0 })
     .eq("id", produto.id);
+  const aviso = canal === "lanchonete"
+    ? " (estoque separado da lanchonete ainda nao ligado no banco; gravei no estoque geral por enquanto)"
+    : "";
   return delta >= 0
-    ? `✅ Produção registrada: +${delta} ${produto.nome}. Estoque agora: ${novo}.`
-    : `✅ Perda registrada: ${delta} ${produto.nome}. Estoque agora: ${novo}.`;
+    ? `✅ Produção registrada (${canal}): +${delta} ${produto.nome}. Estoque agora: ${novo}.${aviso}`
+    : `✅ Perda registrada (${canal}): ${delta} ${produto.nome}. Estoque agora: ${novo}.${aviso}`;
 }
 
 // Alerta de estoque baixo: 1 vez por dia, quando algum salgado esta
@@ -1545,7 +1607,7 @@ async function alertaEstoqueBaixo(aberta: boolean | null) {
     .eq("is_combo", false)
     .eq("controla_estoque", true);
   const baixos = (produtos ?? []).filter((p: any) =>
-    /coxinha|risole|enroladinho|apolo/i.test(p.nome) &&
+    /coxinha|risole|enroladinho|apolo|carne/i.test(p.nome) &&
     Number(p.estoque) <= 5
   );
   if (!baixos.length) return;
@@ -1558,7 +1620,7 @@ async function alertaEstoqueBaixo(aberta: boolean | null) {
     erro: "alerta_estoque",
   });
   await alertOwner(
-    `⚠️ Delícia Coxi's — estoque baixo: ${
+    `⚠️ Delícia Coxi's — estoque baixo no DELIVERY: ${
       baixos.map((p: any) => `${p.nome} (${p.estoque})`).join(", ")
     }. Produz mais ou me avisa: "produzi 30 coxinha".`,
   );
@@ -1691,8 +1753,8 @@ async function traduzirComandoDono(text: string): Promise<string | null> {
     "- vamos abrir",
     "- liga a ia",
     "- desliga a ia",
-    "- produzi N sabor (sabor: coxinha, risole, enroladinho, apolo, carne)",
-    "- perdi N sabor",
+    "- produzi N sabor (sabor: coxinha, risole, enroladinho, apolo, carne; estoque separado: com a palavra lanchonete/encomenda vai pro estoque da lanchonete, senao delivery, inclusive carne)",
+    "- perdi N sabor (mesma regra de canal do produzi)",
     "- monta pedido CLIENTE, N sabor, N sabor, pagamento pix|dinheiro|pendente (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha; encomenda de lanchonete)",
     "- no pedido do CLIENTE atualiza pagamento pix|dinheiro|pendente",
     "- manda foto do pedido do CLIENTE pra ela (CLIENTE: Jeferson padaria, Pamonharia ou Fatinha)",
@@ -2034,14 +2096,31 @@ async function registrarEncomendaDono(t: string): Promise<string | null> {
     }
   }
   // Regra do dono: se faltar estoque pra encomenda, aumenta antes.
-  const { data: produtosEstoque } = await supabase
+  // Estoque separado: encomenda garante SO no estoque da lanchonete,
+  // sem tocar no delivery (fallback antigo so se a coluna nao existe).
+  let { data: produtosEstoque, error: errEst } = await supabase
     .from("produtos")
-    .select("id, nome, estoque, controla_estoque")
+    .select("id, nome, estoque, estoque_lanchonete, controla_estoque")
     .eq("ativo", true)
     .eq("is_combo", false);
+  if (errEst || !produtosEstoque) {
+    const r = await supabase
+      .from("produtos")
+      .select("id, nome, estoque, controla_estoque")
+      .eq("ativo", true)
+      .eq("is_combo", false);
+    produtosEstoque = r.data as any;
+  }
   for (const [sabor, q] of Object.entries(sabores)) {
     const prod = (produtosEstoque ?? []).find((x: any) => SABOR_REGEX[sabor]?.test(x.nome));
-    if (prod?.controla_estoque && Number(prod.estoque) < q) {
+    if (!prod?.controla_estoque) continue;
+    if ((prod as any).estoque_lanchonete != null) {
+      if (Number((prod as any).estoque_lanchonete) < q) {
+        await supabase.from("produtos")
+          .update({ estoque_lanchonete: q, disponivel_lanchonete: true })
+          .eq("id", prod.id);
+      }
+    } else if (Number(prod.estoque) < q) {
       await supabase.from("produtos")
         .update({ estoque: q, disponivel: true })
         .eq("id", prod.id);
@@ -2492,9 +2571,9 @@ async function executarComandoDono(
   );
   let resposta = "";
   if (prod) {
-    resposta = await ajustarEstoqueDono(prod[2], Number(prod[1]));
+    resposta = await ajustarEstoqueDono(prod[2], Number(prod[1]), t);
   } else if (perda) {
-    resposta = await ajustarEstoqueDono(perda[2], -Number(perda[1]));
+    resposta = await ajustarEstoqueDono(perda[2], -Number(perda[1]), t);
   } else if (/^estoque/.test(t)) {
     resposta = await estoqueTexto();
   } else if (/fechamento|caixa de hoje|quanto vendeu/.test(t)) {
