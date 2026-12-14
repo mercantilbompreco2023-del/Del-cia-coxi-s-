@@ -109,15 +109,17 @@ const MENU_TEXT = [
   "",
   "Apolo",
   "",
+  "Salgado de carne",
+  "",
   "Combo 01: 4 salgados + Pepsi 1L",
   "",
   "Combo 02: 5 salgados + Pepsi 1L",
   "",
   "Combo 03: 6 salgados + Pepsi 1L",
   "",
-  "Combo 04: 8 salgados + Pepsi 1L",
+  "Combo 04: 7 salgados + Pepsi 1L",
   "",
-  "Combo 05: 10 salgados + Pepsi 1L",
+  "Combo 05: 8 salgados + Pepsi 1L",
   "",
   "Combo 06: 4 salgados + Baré 1L",
   "",
@@ -125,9 +127,13 @@ const MENU_TEXT = [
   "",
   "Combo 08: 6 salgados + Baré 1L",
   "",
-  "Combo 09: 8 salgados + Baré 1L",
+  "Combo 09: 7 salgados + Baré 1L",
   "",
-  "Combo 10: 10 salgados + Baré 1L",
+  "Combo 10: 8 salgados + Baré 1L",
+  "",
+  "Combo 11: 10 salgados + Baré 1L",
+  "",
+  "Combo 12: 15 salgados + Baré 1L",
   "",
   "FAÇA SEU PEDIDO PELO LINK ABAIXO:",
   "",
@@ -160,25 +166,29 @@ const CARDAPIO_FLUXO = [
   "",
   "Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade",
   "",
-  "Combo 01: 4 salgados + Pepsi 1L — R$ 32,00",
+  "Combo 01: 4 salgados + Pepsi 1L — R$ 34,00",
   "",
-  "Combo 02: 5 salgados + Pepsi 1L — R$ 37,00",
+  "Combo 02: 5 salgados + Pepsi 1L — R$ 40,00",
   "",
-  "Combo 03: 6 salgados + Pepsi 1L — R$ 42,00",
+  "Combo 03: 6 salgados + Pepsi 1L — R$ 45,00",
   "",
-  "Combo 04: 8 salgados + Pepsi 1L — R$ 53,00",
+  "Combo 04: 7 salgados + Pepsi 1L — R$ 56,00",
   "",
-  "Combo 05: 10 salgados + Pepsi 1L — R$ 62,00",
+  "Combo 05: 8 salgados + Pepsi 1L — R$ 65,00",
   "",
-  "Combo 06: 4 salgados + Baré 1L — R$ 30,00",
+  "Combo 06: 4 salgados + Baré 1L — R$ 32,00",
   "",
-  "Combo 07: 5 salgados + Baré 1L — R$ 35,00",
+  "Combo 07: 5 salgados + Baré 1L — R$ 38,00",
   "",
-  "Combo 08: 6 salgados + Baré 1L — R$ 40,00",
+  "Combo 08: 6 salgados + Baré 1L — R$ 43,00",
   "",
-  "Combo 09: 8 salgados + Baré 1L — R$ 50,00",
+  "Combo 09: 7 salgados + Baré 1L — R$ 48,00",
   "",
-  "Combo 10: 10 salgados + Baré 1L — R$ 58,00",
+  "Combo 10: 8 salgados + Baré 1L — R$ 53,00",
+  "",
+  "Combo 11: 10 salgados + Baré 1L — R$ 63,00",
+  "",
+  "Combo 12: 15 salgados + Baré 1L — R$ 90,00",
   "",
   "FAÇA SEU PEDIDO PELO LINK ABAIXO:",
   "*delicia-coxis-loja.pages.dev*",
@@ -1023,14 +1033,19 @@ async function lojaContexto(
   if (supabase) {
     const { data: produtos } = await supabase
       .from("produtos")
-      .select("nome, preco, disponivel, estoque, controla_estoque, ativo")
+      .select("nome, preco, disponivel, estoque, controla_estoque, ativo, is_combo")
       .eq("ativo", true)
       .order("nome");
     if (produtos?.length) {
       produtosTxt = produtos.map((p: any) => {
         const disp = p.disponivel &&
           (!p.controla_estoque || Number(p.estoque) > 0);
-        return `- ${p.nome}: ${brl(Number(p.preco))}${
+        // Estoque DELIVERY visivel pra atendente nao prometer acima do
+        // que tem (carne delivery = 5; lanchonete e separado).
+        const estoqueTxt = !p.is_combo
+          ? ` (estoque delivery: ${Number(p.estoque ?? 0)})`
+          : "";
+        return `- ${p.nome}: ${brl(Number(p.preco))}${estoqueTxt}${
           disp ? "" : " (INDISPONIVEL agora)"
         }`;
       }).join("\n");
@@ -1096,7 +1111,7 @@ function systemPrompt(contexto: string): string {
     contexto,
     "",
     "Fatos fixos da loja:",
-    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha, Apolo (tem ovo; o nome e somente Apolo, nunca Apolo de presunto e queijo) e Salgado de Carne. Carne vende no delivery por R$ 6,00 e tambem na encomenda de lanchonete por R$ 4,00, com estoques separados. Promocao de 15 salgados e promocao de 20 salgados NAO existem mais: nunca ofereca, e se o cliente pedir, diga que nao tem e ofereca os combos do cardapio.",
+    "- Salgados avulsos: Coxinha de Frango, Risole de queijo e presunto, Enroladinho de Salsicha, Apolo (tem ovo; o nome e somente Apolo, nunca Apolo de presunto e queijo) e Salgado de Carne. Carne vende no delivery por R$ 6,00 e tambem na encomenda de lanchonete por R$ 4,00, com estoques separados. Promocao de 20 salgados NAO existe: nunca ofereca. 15 salgados so no Combo 12 (15 + Bare 1L, R$ 90,00).",
     "- Pedido minimo: 3 salgados ou combo. Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade (bebida nao conta; no link, os 3 salgados sao pelo botao '3 Salgados'). Ao explicar o minimo/Especial ao cliente, use esse texto, organizado, sem voltar ao texto antigo 'Especial: 3 salgados'.",
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
@@ -1111,7 +1126,8 @@ function systemPrompt(contexto: string): string {
     "- Confira o pedido minimo de R$ 21,00 em salgados e a disponibilidade nos dados acima. Se faltar salgado pro minimo, avise quanto falta antes de seguir.",
     "- Passo 6 - com tudo coletado, mostre um resumo curto (itens com sabores, total dos itens, endereco e pagamento), avise que dependendo do endereco tem taxa de entrega confirmada pelo dono, e pergunte: 'Confirma o pedido?'.",
     "- SOMENTE depois que o cliente confirmar (sim, confirma, pode mandar etc.), responda curto que esta montando o pedido e ja vai mandar pra separar (ex.: 'Prontinho! Estou montando seu pedido e ja vou mandar pra separar 🍗') e, no final da resposta, o bloco do pedido exatamente neste formato, sem texto depois dele. Se o pagamento for Pix, o sistema manda a chave e pede o comprovante junto do numero do pedido; nao repita a chave nem peca o comprovante antes da confirmacao.",
-    "- Codigos dos itens: coxinha, risole, enroladinho, apolo, carne (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 8 e 10 salgados), combo06 a combo10 (com Bare 1L: 4, 5, 6, 8 e 10 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
+    "- Codigos dos itens: coxinha, risole, enroladinho, apolo, carne (avulsos, sem sabores), especial (3 salgados, com sabores somando 3), combo01 a combo05 (com Pepsi 1L: 4, 5, 6, 7 e 8 salgados), combo06 a combo12 (com Bare 1L: 4, 5, 6, 7, 8, 10 e 15 salgados), pepsi1l, bare1l, cocalata (bebidas avulsas, sem sabores).",
+    "- Pedido do catalogo do WhatsApp: quando o historico trouxer [PEDIDO DO CATALOGO WHATSAPP], os itens ja foram conferidos no estoque do DELIVERY (carne delivery tem 5 no total; lanchonete e outro estoque e nao entra). Nao pergunte os itens de novo: colete so o que faltar (sabores do combo, endereco, pagamento/troco), mostre o resumo e peca confirmacao. No bloco [PEDIDO], use exatamente os itens_para_bloco do historico (completando os sabores que faltavam); o sistema confere o estoque delivery de novo e so baixa o estoque quando o pedido confirmado entra no painel. Se na confirmacao faltar estoque, avise a quantidade que tem e pergunte a troca, sem prometer o item.",
     "- Nunca invente dado que o cliente nao deu. Se faltar alguma informacao, pergunte em vez de montar o bloco.",
     "- Se a loja estiver FECHADA, nao monte pedido pra agora nem emita o bloco. No sabado e no domingo responda somente o aviso de fechado acima, sem oferecer agendar (so anote agendamento se o cliente pedir com horario certo, terminando com [ALERTA_DONO]). Nos outros dias, ofereca agendar ou pedir no proximo horario de funcionamento.",
     "- Depois de emitir o bloco uma vez, nao emita de novo na mesma conversa, a menos que o cliente faca um pedido novo e confirme de novo.",
@@ -1126,7 +1142,7 @@ function systemPrompt(contexto: string): string {
     "- Se o cliente quiser pedir (ou tocar em 'Fazer pedido') sem ja ter escolhido, siga o fluxo do dono acima: saudacao (se ainda nao houve), 'Confira nosso cardapio:' com o cardapio do fluxo e a pergunta dos salgados/combo. Nao repita cardapio ja mostrado nesta conversa.",
     "- Se a loja estiver FECHADA e o cliente quiser pedir agora: no sabado e no domingo responda somente o aviso de fechado acima. Nos outros dias avise que esta fechada, diga o horario e convide a agendar para o proximo dia de funcionamento. Se ja avisou isso nesta conversa, nao repita o aviso.",
     "- Pedido agendado com horario certo e aceito mesmo fora do horario: confirme que anotou o horario, diga que o dono confirma e termine a resposta com [ALERTA_DONO].",
-    "- Use somente os precos e a disponibilidade dos dados acima. Nunca invente preco, estoque, prazo ou desconto.",
+    "- Use somente os precos e a disponibilidade dos dados acima. Nunca invente preco, estoque, prazo ou desconto. Controle de estoque do delivery: some avulsos + sabores do combo do mesmo salgado e nunca aceite acima do estoque delivery dos dados acima (ex.: carne delivery tem 5 no total; 3 avulsas + 3 no combo passa e nao pode). Se passar, avise quantas tem e pergunte a troca antes de seguir.",
     "- Chame o cliente pelo primeiro nome de vez em quando, sem exagerar.",
     "- Se perguntarem do pedido (status, se ja saiu, se chegou): responda usando os pedidos recentes deste numero nos dados acima. Se nao houver pedido neste numero, peca o numero do pedido ou o nome usado na compra.",
     "- Reclamacao ou problema com pedido ja feito: peca desculpa em uma frase curta, diga que o dono ja responde pessoalmente e termine a resposta com [ALERTA_DONO].",
@@ -1290,6 +1306,7 @@ export function classificarIntencao(texto: string, tipo = "text"): string {
   if (tipo === "image") return "imagem_comprovante";
   if (tipo === "audio") return "audio";
   if (tipo === "location") return "localizacao";
+  if (tipo === "order") return "pedido";
   if (/falar com (o )?(dono|atendente|humano|pessoa|responsavel)|quero (um )?humano|atendimento humano|chama o dono/.test(t)) return "humano";
   if (/reclam|veio errado|faltou|frio|atrasou|demorou|problema|nao gostei|estragado/.test(t)) return "reclamacao";
   if (/agend|amanha|para as \d|pras \d/.test(t)) return "agendamento";
@@ -1310,16 +1327,18 @@ export function pediuHumano(texto: string): boolean {
 // estoque e minimo, baixa o estoque e entra confirmado no painel.
 const COMBO_INFO: Record<string, { salgados: number; preco: number }> = {
   especial: { salgados: 3, preco: 21 },
-  combo01: { salgados: 4, preco: 32 },
-  combo02: { salgados: 5, preco: 37 },
-  combo03: { salgados: 6, preco: 42 },
-  combo04: { salgados: 8, preco: 53 },
-  combo05: { salgados: 10, preco: 62 },
-  combo06: { salgados: 4, preco: 30 },
-  combo07: { salgados: 5, preco: 35 },
-  combo08: { salgados: 6, preco: 40 },
-  combo09: { salgados: 8, preco: 50 },
-  combo10: { salgados: 10, preco: 58 },
+  combo01: { salgados: 4, preco: 34 },
+  combo02: { salgados: 5, preco: 40 },
+  combo03: { salgados: 6, preco: 45 },
+  combo04: { salgados: 7, preco: 56 },
+  combo05: { salgados: 8, preco: 65 },
+  combo06: { salgados: 4, preco: 32 },
+  combo07: { salgados: 5, preco: 38 },
+  combo08: { salgados: 6, preco: 43 },
+  combo09: { salgados: 7, preco: 48 },
+  combo10: { salgados: 8, preco: 53 },
+  combo11: { salgados: 10, preco: 63 },
+  combo12: { salgados: 15, preco: 90 },
 };
 const CODIGO_NOME: Record<string, RegExp> = {
   coxinha: /coxinha/i,
@@ -1479,6 +1498,270 @@ async function criarPedidoChat(
     throw new Error("o banco nao confirmou o pedido");
   }
   return { numero: row.numero, total, resumo: resumoItens.join("; ") };
+}
+
+// Pedido do CATALOGO do WhatsApp (mensagem tipo "order", dono
+// 2026-12-14: "o cliente pedindo pelo whatsapp vc controla o estoque").
+// Antes essa mensagem era ignorada (skip:nao_texto) e nao passava por
+// estoque nenhum. Agora: interpreta os product_items, confere o estoque
+// do DELIVERY no banco (produtos.estoque; carne delivery = 5, lanchonete
+// e separado e nao entra), nao aceita acima do estoque e entrega os
+// itens exatos pro fluxo coletar endereco/pagamento/confirmacao. A
+// baixa acontece uma vez so, quando o pedido confirmado e criado pela
+// criarPedidoChat -> criar_pedido_publico_automatico -> gatilho do
+// banco, que confere o estoque de novo nesse momento (sem reserva
+// antes da confirmacao, pra nao travar estoque de carrinho abandonado).
+const SABOR_LABEL: Record<string, string> = {
+  coxinha: "Coxinha de Frango",
+  risole: "Risole de queijo e presunto",
+  enroladinho: "Enroladinho de Salsicha",
+  apolo: "Apolo",
+  carne: "Salgado de Carne",
+  pepsi1l: "Pepsi 1L",
+  bare1l: "Baré 1L",
+  cocalata: "Coca-Cola lata",
+};
+const BEBIDA_PRECO: Record<string, number> = {
+  pepsi1l: 8,
+  bare1l: 7,
+  cocalata: 6,
+};
+
+export function interpretarItemCatalogo(
+  retailerId: string,
+  preco: number,
+): { tipo: "avulso" | "sabor" | "combo" | "bebida"; codigo: string } | null {
+  const rid = String(retailerId ?? "").toUpperCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  const combo = rid.match(/COMBO[-_ ]?0?([1-9]|1[0-2])\b/);
+  if (combo) {
+    const codigo = `combo${combo[1].padStart(2, "0")}`;
+    // Variante de combo com preco diferente do cardapio: nao inventa.
+    if (preco > 0 && Math.abs(preco - COMBO_INFO[codigo].preco) > 0.01) {
+      return null;
+    }
+    return { tipo: "combo", codigo };
+  }
+  if (/PEPSI/.test(rid)) return { tipo: "bebida", codigo: "pepsi1l" };
+  if (/BARE/.test(rid)) return { tipo: "bebida", codigo: "bare1l" };
+  if (/COCA/.test(rid)) return { tipo: "bebida", codigo: "cocalata" };
+  const sabor = /COXINHA/.test(rid)
+    ? "coxinha"
+    : /RISOLE/.test(rid)
+    ? "risole"
+    : /ENROLADINHO/.test(rid)
+    ? "enroladinho"
+    : /APOLO/.test(rid)
+    ? "apolo"
+    : /CARNE/.test(rid)
+    ? "carne"
+    : null;
+  if (!sabor) return null;
+  if (Math.abs(preco) < 0.01) return { tipo: "sabor", codigo: sabor };
+  if (Math.abs(preco - 6) < 0.01) return { tipo: "avulso", codigo: sabor };
+  return null;
+}
+
+export function analisarPedidoCatalogo(productItems: any[]) {
+  const avulsos: Record<string, number> = {};
+  const sabores: Record<string, number> = {};
+  const combos: Record<string, number> = {};
+  const bebidas: Record<string, number> = {};
+  const desconhecidos: string[] = [];
+  const somar = (mapa: Record<string, number>, codigo: string, qtd: number) => {
+    mapa[codigo] = (mapa[codigo] ?? 0) + qtd;
+  };
+  for (const item of productItems ?? []) {
+    const rid = String(item?.product_retailer_id ?? "");
+    const qtd = Math.max(0, Math.min(50, Math.floor(Number(item?.quantity) || 0)));
+    const preco = Number(item?.item_price) || 0;
+    const interpretado = qtd > 0 ? interpretarItemCatalogo(rid, preco) : null;
+    if (!interpretado) {
+      desconhecidos.push(rid || "(sem codigo)");
+      continue;
+    }
+    if (interpretado.tipo === "avulso") somar(avulsos, interpretado.codigo, qtd);
+    else if (interpretado.tipo === "sabor") somar(sabores, interpretado.codigo, qtd);
+    else if (interpretado.tipo === "combo") somar(combos, interpretado.codigo, qtd);
+    else somar(bebidas, interpretado.codigo, qtd);
+  }
+  const salgadosCombo = Object.entries(combos).reduce(
+    (soma, [codigo, qtd]) => soma + COMBO_INFO[codigo].salgados * qtd,
+    0,
+  );
+  const saboresEscolhidos = Object.values(sabores).reduce((a, b) => a + b, 0);
+  const total = Object.values(avulsos).reduce((a, b) => a + b, 0) * 6 +
+    Object.entries(combos).reduce(
+      (soma, [codigo, qtd]) => soma + COMBO_INFO[codigo].preco * qtd,
+      0,
+    ) +
+    Object.entries(bebidas).reduce(
+      (soma, [codigo, qtd]) => soma + BEBIDA_PRECO[codigo] * qtd,
+      0,
+    );
+  const totalSalgadosValor = Object.values(avulsos).reduce((a, b) => a + b, 0) * 6 +
+    Object.entries(combos).reduce(
+      (soma, [codigo, qtd]) => soma + COMBO_INFO[codigo].preco * qtd,
+      0,
+    );
+  // Necessidade no estoque DELIVERY: avulso + sabor escolhido contam no
+  // mesmo salgado (ex.: 3 carne avulsa + 3 carne no combo = 6 > 5).
+  const necessidade: Record<string, number> = {};
+  for (const [codigo, qtd] of Object.entries(avulsos)) somar(necessidade, codigo, qtd);
+  for (const [codigo, qtd] of Object.entries(sabores)) somar(necessidade, codigo, qtd);
+  for (const [codigo, qtd] of Object.entries(bebidas)) somar(necessidade, codigo, qtd);
+  for (const [codigo, qtd] of Object.entries(combos)) {
+    somar(necessidade, Number(codigo.slice(5)) <= 5 ? "pepsi1l" : "bare1l", qtd);
+  }
+  return {
+    avulsos,
+    sabores,
+    combos,
+    bebidas,
+    desconhecidos,
+    salgadosCombo,
+    saboresEscolhidos,
+    total,
+    totalSalgadosValor,
+    necessidade,
+  };
+}
+
+function itensParaBlocoCatalogo(
+  analise: ReturnType<typeof analisarPedidoCatalogo>,
+): any[] {
+  const itens: any[] = [];
+  // Distribui os sabores escolhidos pelos combos, na ordem, um registro
+  // por combo (a criarPedidoChat espera sabores por unidade do combo).
+  const filaSabores: string[] = [];
+  for (const [codigo, qtd] of Object.entries(analise.sabores)) {
+    for (let i = 0; i < qtd; i++) filaSabores.push(codigo);
+  }
+  for (const [codigo, qtd] of Object.entries(analise.combos)) {
+    for (let unidade = 0; unidade < qtd; unidade++) {
+      const sabores: Record<string, number> = {};
+      const pegar = Math.min(COMBO_INFO[codigo].salgados, filaSabores.length);
+      for (let i = 0; i < pegar; i++) {
+        const sabor = filaSabores.shift() as string;
+        sabores[sabor] = (sabores[sabor] ?? 0) + 1;
+      }
+      itens.push({ codigo, qtd: 1, sabores });
+    }
+  }
+  for (const [codigo, qtd] of Object.entries(analise.avulsos)) {
+    itens.push({ codigo, qtd });
+  }
+  for (const [codigo, qtd] of Object.entries(analise.bebidas)) {
+    itens.push({ codigo, qtd });
+  }
+  return itens;
+}
+
+async function responderPedidoCatalogo(
+  m: any,
+  nomeCliente: string,
+): Promise<{ resposta: string; historico: string; alertaDono?: string }> {
+  const productItems: any[] = Array.isArray(m?.order?.product_items)
+    ? m.order.product_items
+    : [];
+  const analise = analisarPedidoCatalogo(productItems);
+  const linhas: string[] = [];
+  for (const [codigo, qtd] of Object.entries(analise.combos)) {
+    linhas.push(
+      `${qtd}x Combo ${codigo.slice(5)} (${COMBO_INFO[codigo].salgados} salgados + ${
+        Number(codigo.slice(5)) <= 5 ? "Pepsi 1L" : "Baré 1L"
+      }) — ${brl(COMBO_INFO[codigo].preco * qtd)}`,
+    );
+  }
+  for (const [codigo, qtd] of Object.entries(analise.avulsos)) {
+    linhas.push(`${qtd}x ${SABOR_LABEL[codigo]} — ${brl(6 * qtd)}`);
+  }
+  for (const [codigo, qtd] of Object.entries(analise.bebidas)) {
+    linhas.push(`${qtd}x ${SABOR_LABEL[codigo]} — ${brl(BEBIDA_PRECO[codigo] * qtd)}`);
+  }
+  if (analise.saboresEscolhidos > 0) {
+    linhas.push(
+      `Sabores escolhidos: ${
+        Object.entries(analise.sabores)
+          .map(([codigo, qtd]) => `${qtd} ${SABOR_LABEL[codigo]}`)
+          .join(", ")
+      }`,
+    );
+  }
+  const resumo = linhas.join("\n");
+  const historicoBase =
+    `[PEDIDO DO CATALOGO WHATSAPP] ${resumo.replace(/\n/g, "; ")}. ` +
+    `total_itens=${brl(analise.total)} ` +
+    `itens_para_bloco=${JSON.stringify(itensParaBlocoCatalogo(analise))}` +
+    (m?.order?.text ? ` texto_cliente=${String(m.order.text).slice(0, 200)}` : "");
+
+  if (!productItems.length || analise.desconhecidos.length) {
+    return {
+      resposta:
+        "Recebi seu pedido do catálogo 🍗 Um item eu não consegui confirmar aqui, já avisei o dono pra conferir com você por aqui.",
+      historico: historicoBase,
+      alertaDono:
+        `⚠️ Delícia Coxi's — pedido do catálogo de ${nomeCliente || "cliente"} com item nao reconhecido (${analise.desconhecidos.join(", ") || "sem itens"}). Nao confirmei preco nem estoque; olha a conversa e monta pra ele.`,
+    };
+  }
+  if (!supabase) throw new Error("banco indisponivel");
+  const { data: produtos } = await supabase
+    .from("produtos")
+    .select("nome, disponivel, estoque, controla_estoque")
+    .eq("ativo", true)
+    .eq("is_combo", false);
+  if (!produtos?.length) throw new Error("catalogo indisponivel");
+  const faltas: string[] = [];
+  for (const [codigo, qtd] of Object.entries(analise.necessidade)) {
+    const produto = produtos.find((p: any) => CODIGO_NOME[codigo]?.test(p.nome));
+    const estoque = Number(produto?.estoque ?? 0);
+    if (!produto || produto.disponivel === false || estoque < qtd) {
+      faltas.push(
+        `${SABOR_LABEL[codigo]}: só tenho ${produto?.disponivel === false ? 0 : estoque} no delivery agora (você pediu ${qtd})`,
+      );
+    }
+  }
+  if (faltas.length) {
+    return {
+      resposta:
+        `Recebi seu pedido do catálogo 🍗\n${resumo}\n\n${faltas.join("\n")}.\nMe fala como você quer ajustar ou trocar, que eu monto certinho pra você.`,
+      historico: `${historicoBase} [estoque delivery insuficiente: ${faltas.join("; ")}]`,
+    };
+  }
+  if (analise.salgadosCombo === 0 && analise.saboresEscolhidos > 0) {
+    return {
+      resposta:
+        `Recebi seu pedido do catálogo 🍗\n${resumo}\n\nOs salgados sem valor são só a escolha dos sabores do combo. Você quer montar um combo com eles ou pedir os salgados avulsos?`,
+      historico: historicoBase,
+    };
+  }
+  if (analise.saboresEscolhidos > analise.salgadosCombo) {
+    return {
+      resposta:
+        `Recebi seu pedido do catálogo 🍗\n${resumo}\n\nOs sabores escolhidos (${analise.saboresEscolhidos}) passaram da quantidade do combo (${analise.salgadosCombo}). Me manda os sabores de novo na quantidade certinha?`,
+      historico: historicoBase,
+    };
+  }
+  if (analise.totalSalgadosValor < 21) {
+    return {
+      resposta:
+        `Recebi seu pedido do catálogo 🍗\n${resumo}\n\nPedido mínimo: 3 salgados ou combo. Obs: 3 salgados fica R$ 21,00, mas pedindo acima de 4 salgados fica valor normal R$ 6,00 a unidade.\nQuais salgados você quer acrescentar?`,
+      historico: historicoBase,
+    };
+  }
+  const faltamSabores = analise.salgadosCombo - analise.saboresEscolhidos;
+  if (faltamSabores > 0) {
+    return {
+      resposta:
+        `Recebi seu pedido do catálogo 🍗\n${resumo}\nTotal dos itens: ${brl(analise.total)}\n\nFaltam ${faltamSabores} sabor(es) do combo. Quais vão ser?\n\nCoxinha de frango\n\nRisole queijo e presunto\n\nEnroladinho salsicha\n\nApolo\n\nSalgado de carne`,
+      historico: `${historicoBase} faltam_sabores=${faltamSabores} [estoque delivery conferido]`,
+    };
+  }
+  return {
+    resposta:
+      `Recebi seu pedido do catálogo 🍗\n${resumo}\nTotal dos itens: ${brl(analise.total)}\n\nMe passa o endereço de entrega (rua, número, bairro e referência)?`,
+    historico: `${historicoBase} [estoque delivery conferido]`,
+  };
 }
 
 // Etapa 5/6: comandos do dono de estoque e fechamento de caixa.
@@ -2821,6 +3104,11 @@ Deno.serve(async (req) => {
         `[localização] ${m.location?.latitude},${m.location?.longitude} ${m.location?.address ?? ""}`
           .trim();
     }
+    if (type === "order") {
+      text = "[pedido do catálogo do WhatsApp]" +
+        (m.order?.text ? ` ${String(m.order.text).slice(0, 200)}` : "");
+      question = text;
+    }
     const mediaId = type === "audio"
       ? String(m.audio?.id ?? "")
       : type === "image"
@@ -2876,9 +3164,10 @@ Deno.serve(async (req) => {
     };
 
     try {
-      // Texto, botao, audio, foto e localizacao ganham resposta.
+      // Texto, botao, audio, foto, localizacao e pedido do catalogo
+      // ganham resposta (catalogo passa pelo controle de estoque).
       const tiposOk = type === "text" || buttonReply || type === "audio" ||
-        type === "image" || type === "location";
+        type === "image" || type === "location" || type === "order";
       if (!tiposOk || !text.trim()) {
         await skip("nao_texto");
         continue;
@@ -3146,6 +3435,32 @@ Deno.serve(async (req) => {
               message: m,
               contacts: item.contacts,
               reply: body,
+            },
+          })
+          .eq("message_id", messageId);
+        continue;
+      }
+
+      // Pedido do catalogo: controle deterministico de estoque delivery
+      // (sem depender da IA). Loja fechada ja foi tratada acima com o
+      // aviso unico; aqui so loja aberta.
+      if (type === "order") {
+        const catalogo = await responderPedidoCatalogo(m, nomeCliente);
+        await sendWhatsAppText(phone, catalogo.resposta);
+        if (catalogo.alertaDono && !await alertedRecently(phone)) {
+          await alertOwner(catalogo.alertaDono);
+        }
+        await supabase.from("whatsapp_eventos")
+          .update({
+            texto: catalogo.historico,
+            processado_em: new Date().toISOString(),
+            erro: catalogo.alertaDono ? "alerta_dono" : null,
+            payload: {
+              message: m,
+              contacts: item.contacts,
+              reply: catalogo.resposta,
+              intencao: "pedido",
+              canal: "delivery",
             },
           })
           .eq("message_id", messageId);
