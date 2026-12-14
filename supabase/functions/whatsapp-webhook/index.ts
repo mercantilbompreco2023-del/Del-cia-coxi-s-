@@ -74,6 +74,8 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "
 
 // Numero pessoal do dono: pode testar a atendente escrevendo pra loja.
 const OWNER_NUMBER = "559591687494";
+const COZINHA_NUMBER = "559584263828"; // Lucimara
+const PIX_LOJA = "adevaldomarques90@gmail.com";
 // Numero da loja (remetente dos echoes do aplicativo). O WhatsApp pode
 // mandar sem o 9: 55 95 8412-2885.
 const STORE_NUMBER = "559584122885";
@@ -621,7 +623,7 @@ async function processarComprovantePix(
     const valor = Number(dados.valor || 0);
     if (!dados.comprovante || !(valor > 0)) return false;
     const { data: pendentes } = await supabase.from("pedidos")
-      .select("id,numero,cliente_id,cliente_nome,total,valor_pago,tipo")
+      .select("id,numero,cliente_id,cliente_nome,total,valor_pago,tipo,status")
       .eq("telefone", phone)
       .order("numero", { ascending: true })
       .limit(50);
@@ -640,6 +642,14 @@ async function processarComprovantePix(
       if (restante <= 0) break;
       const falta = Number(ped.total) - Number(ped.valor_pago || 0);
       const aplicar = Math.min(restante, falta);
+      const { data: pagRecente } = await supabase.from("pagamentos")
+        .select("id,valor,created_at").eq("pedido_id", ped.id)
+        .eq("forma", "pix").gte("created_at", new Date(Date.now() - 10 * 60 * 1000).toISOString())
+        .limit(5);
+      if ((pagRecente ?? []).some((x: any) => Math.abs(Number(x.valor) - aplicar) < 0.01)) {
+        restante -= aplicar;
+        continue;
+      }
       await supabase.from("pagamentos").insert({
         pedido_id: ped.id,
         cliente_id: ped.cliente_id,
@@ -651,7 +661,7 @@ async function processarComprovantePix(
       const novoPago = Number(ped.valor_pago || 0) + aplicar;
       await supabase.from("pedidos").update({
         valor_pago: novoPago,
-        status: novoPago >= Number(ped.total) ? "entregue" : undefined,
+        status: novoPago >= Number(ped.total) && ped.status === "aguardando" ? "confirmado" : undefined,
       }).eq("id", ped.id);
       baixas.push(
         `#${ped.numero} R$ ${aplicar.toFixed(2).replace(".", ",")}${
@@ -1423,7 +1433,7 @@ async function criarPedidoChat(
   const troco = pedido?.troco_para != null && Number(pedido.troco_para) > 0
     ? ` Troco para ${brl(Number(pedido.troco_para))}.`
     : "";
-  const obs = `Pedido pelo WhatsApp (atendente IA). ${resumoItens.join("; ")}.${troco}` +
+  const obs = `Pedido pelo WhatsApp (${String(pedido?.origem ?? "montagem automatica")}). ${resumoItens.join("; ")}.${troco}` +
     (pedido?.obs ? ` Obs: ${String(pedido.obs).slice(0, 200)}` : "");
 
   const { data, error } = await supabase.rpc(
@@ -1447,6 +1457,224 @@ async function criarPedidoChat(
     throw new Error("o banco nao confirmou o pedido");
   }
   return { numero: row.numero, total, resumo: resumoItens.join("; ") };
+}
+
+
+// Montagem automatica no servidor (dono 2026-12-14 16:25): atendente IA
+// continua DESLIGADA para conversa; so monta pedido FECHADO no horario
+// seg-sex 14:40-17:00, avisa cozinha/dono/cliente e da baixa em Pix.
+const SABOR_NOME_AUTO: Record<string,string> = {
+  coxinha:"Coxinha de Frango", risole:"Risole de Queijo/Presunto",
+  enroladinho:"Enroladinho de Salsicha", apolo:"Apolo", carne:"Salgado de Carne",
+  pepsi1l:"Pepsi 1L", bare1l:"Baré 1L", cocalata:"Coca-Cola lata",
+};
+function semAcento(t:string){return String(t??"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");}
+function horarioPedidoAuto():boolean{
+  const n=lojaNow();
+  return n.diaSemana>=1 && n.diaSemana<=5 && n.minutos>=14*60+40 && n.minutos<17*60;
+}
+function codigoSaborTexto(t:string):string|null{
+  const x=semAcento(t);
+  if(/coxinha/.test(x))return "coxinha";
+  if(/risole/.test(x))return "risole";
+  if(/enroladinho/.test(x))return "enroladinho";
+  if(/apolo/.test(x))return "apolo";
+  if(/carne/.test(x))return "carne";
+  if(/pepsi/.test(x))return "pepsi1l";
+  if(/bare/.test(x))return "bare1l";
+  if(/coca/.test(x))return "cocalata";
+  return null;
+}
+function precoItemAuto(item:any):number{
+  if(COMBO_INFO[item.codigo])return COMBO_INFO[item.codigo].preco*item.qtd;
+  if(item.codigo==="pepsi1l")return 8*item.qtd;
+  if(item.codigo==="bare1l")return 7*item.qtd;
+  if(item.codigo==="cocalata")return 6*item.qtd;
+  return 6*item.qtd;
+}
+function totalPedidoAuto(dados:any):number{
+  return (dados.itens??[]).reduce((s:number,i:any)=>s+precoItemAuto(i),0);
+}
+function nomeItemAuto(item:any):string{
+  if(item.codigo==="especial")return "Especial 3 salgados";
+  if(String(item.codigo).startsWith("combo"))return `Combo ${String(item.codigo).slice(5)}`;
+  return SABOR_NOME_AUTO[item.codigo]??item.codigo;
+}
+export function parsePedidoEstruturado(texto:string):any|null{
+  const t=String(texto??"");
+  if(!/NOVO PEDIDO/i.test(t)||!/DEL[IÍ]CIA COXI/i.test(t))return null;
+  const itens:any[]=[]; let atual:any=null;
+  for(const linhaRaw of t.split(/\n/)){
+    const linha=linhaRaw.replace(/\*/g,"").trim();
+    const m=linha.match(/^(?:✅|•|-)?\s*(\d+)\s*x\s+(.+?)\s*[—-]\s*R\$/i);
+    if(m){
+      const qtd=Number(m[1]); const nome=m[2].trim(); const x=semAcento(nome);
+      const combo=x.match(/combo\s*0?(\d{1,2})/);
+      let codigo:string|null=null;
+      if(combo)codigo=`combo${combo[1].padStart(2,"0")}`;
+      else if(/especial|3 salgados/.test(x))codigo="especial";
+      else codigo=codigoSaborTexto(nome);
+      if(!codigo||(codigo.startsWith("combo")&&!COMBO_INFO[codigo]))return null;
+      atual={codigo,qtd,...(COMBO_INFO[codigo]?{sabores:{}}:{})};
+      itens.push(atual); continue;
+    }
+    const f=linha.match(/^(?:✅|•|-)?\s*(\d+)\s*x\s+(.+)$/i);
+    if(f&&atual?.sabores){
+      const sabor=codigoSaborTexto(f[2]);
+      if(sabor&&!["pepsi1l","bare1l","cocalata"].includes(sabor)){
+        atual.sabores[sabor]=(atual.sabores[sabor]??0)+Number(f[1]);
+      }
+    }
+  }
+  if(!itens.length)return null;
+  for(const i of itens){
+    if(COMBO_INFO[i.codigo]){
+      const soma=Object.values(i.sabores??{}).reduce((a:number,b:any)=>a+Number(b),0);
+      if(soma!==COMBO_INFO[i.codigo].salgados*i.qtd)return null;
+      // criarPedidoChat espera sabores por unidade
+      if(i.qtd>1){for(const k of Object.keys(i.sabores))i.sabores[k]/=i.qtd;}
+    }
+  }
+  const campo=(re:RegExp)=>t.match(re)?.[1]?.trim()??"";
+  const nome=campo(/Nome:\s*([^\n]+)/i);
+  let rua=campo(/Rua:\s*([^\n]+)/i);
+  let numero=campo(/N[úu]mero:\s*([^\n]+)/i);
+  let bairro=campo(/Bairro:\s*([^\n]+)/i);
+  const referencia=campo(/(?:Ponto de refer[êe]ncia|Refer[êe]ncia):\s*([^\n]+)/i);
+  if(!rua){
+    const end=campo(/\*ENDERE[ÇC]O\*?\s*\n([^\n]+)/i);
+    const em=end.match(/^(.+?)(?:,\s*(\d+[A-Za-z]?))?(?:\s*[—-]\s*(.+))?$/);
+    if(em){rua=em[1].trim();numero=em[2]??"";bairro=em[3]?.trim()??"";}
+  }
+  const x=semAcento(t);
+  const pagamento=/pix/.test(x)?"pix":/dinheiro/.test(x)?"dinheiro":"";
+  const troco=Number((x.match(/troco para:?\s*r?\$?\s*([\d.,]+)/)?.[1]??"").replace(".","").replace(",","."))||undefined;
+  if(!nome||!rua||!pagamento)return null;
+  return {nome,rua,numero,bairro:bairro||"Não informado",referencia,pagamento,troco_para:troco,itens,origem:"cardapio WhatsApp"};
+}
+const NUM_PALAVRA:Record<string,number>={um:1,uma:1,dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10};
+export function parsePedidoChatFechado(textos:string[],nomePerfil:string):any|null{
+  const atual=String(textos[textos.length-1]??"");
+  const junto=textos.join("\n"); const x=semAcento(junto); const xa=semAcento(atual);
+  if(/cardapio|quanto custa|qual o preco|tem combo|quais sabores/.test(xa)&&!/confirma|pode mandar|pix|dinheiro/.test(xa))return null;
+  const fechando=/confirma|pode mandar|fecha o pedido|fechado|quero esse|manda esse|me envia o pix|pix|dinheiro|troco/.test(xa)||/rua|avenida|bairro/.test(xa);
+  if(!fechando)return null;
+  const pagamento=/pix/.test(xa)?"pix":/dinheiro|troco/.test(xa)?"dinheiro":(/pix/.test(x)?"pix":/dinheiro/.test(x)?"dinheiro":"");
+  if(!pagamento)return null;
+  const linhaEnd=junto.split(/\n/).find((l)=>/(rua|avenida|av\.?|travessa)\s+/i.test(l))??"";
+  const endM=linhaEnd.match(/(rua|avenida|av\.?|travessa)\s+([^,;—-]+)/i);
+  if(!endM)return null;
+  const rua=`${endM[1]} ${endM[2]}`.trim();
+  const numero=linhaEnd.match(/,\s*(?:n[ºo.]?\s*)?(\d{1,5}[A-Za-z]?)(?=\s*(?:[-—,;]|$))/i)?.[1]??"";
+  let bairro=(junto.match(/bairro\s+([A-Za-zÀ-ÿ ]{2,40})/i)?.[1]??linhaEnd.match(/[-—]\s*([^,;]+)$/)?.[1]??"").trim();
+  const referencia=(junto.match(/(atr[aá]s d[eo] [^\n,;]+|perto d[eo] [^\n,;]+|refer[êe]ncia:?\s*[^\n,;]+)/i)?.[1]??"").trim();
+  if(!bairro)bairro="Não informado";
+  // Itens: combo/especial unico + sabores; ou avulsos/bebidas.
+  const comboM=x.match(/combo\s*0?(\d{1,2})/);
+  const especial=/especial|3 salgados/.test(x)&&!comboM;
+  const itens:any[]=[];
+  const mencoes=[...x.matchAll(/(?:(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*x?\s+)?(coxinha|risole|enroladinho|apolo|carne|pepsi|bare|coca)\b/g)];
+  const contagem:Record<string,number>={};
+  for(const m of mencoes){
+    const codigo=codigoSaborTexto(m[2]); if(!codigo)continue;
+    const qtd=m[1]?(NUM_PALAVRA[m[1]]??Number(m[1])):1;
+    contagem[codigo]=(contagem[codigo]??0)+qtd;
+  }
+  if(comboM||especial){
+    const codigo=especial?"especial":`combo${comboM![1].padStart(2,"0")}`;
+    if(!COMBO_INFO[codigo])return null;
+    const sabores:Record<string,number>={};
+    for(const [c,q] of Object.entries(contagem)){
+      if(!["pepsi1l","bare1l","cocalata"].includes(c))sabores[c]=q;
+    }
+    const soma=Object.values(sabores).reduce((a,b)=>a+b,0);
+    if(soma!==COMBO_INFO[codigo].salgados)return null;
+    itens.push({codigo,qtd:1,sabores});
+    for(const c of ["pepsi1l","bare1l","cocalata"])if(contagem[c])itens.push({codigo:c,qtd:contagem[c]});
+  }else{
+    for(const [c,q] of Object.entries(contagem))itens.push({codigo:c,qtd:q});
+  }
+  if(!itens.length)return null;
+  const dados={nome:nomePerfil||"Cliente",rua,numero,bairro,referencia,pagamento,
+    troco_para:Number((x.match(/troco (?:pra|para)\s*r?\$?\s*([\d.,]+)/)?.[1]??"").replace(".","").replace(",","."))||undefined,
+    itens,origem:"chat WhatsApp"};
+  const salgadosValor=itens.filter((i:any)=>!["pepsi1l","bare1l","cocalata"].includes(i.codigo))
+    .reduce((s:number,i:any)=>s+precoItemAuto(i),0);
+  if(salgadosValor<21)return null;
+  return dados;
+}
+function textoPedidoCompleto(numero:number,dados:any,total:number):string{
+  const linhas=dados.itens.map((i:any)=>{
+    let l=`✅ ${i.qtd}x ${nomeItemAuto(i)} — ${brl(precoItemAuto(i))}`;
+    if(i.sabores)l+="\n"+Object.entries(i.sabores).map(([s,q])=>`   ${Number(q)*i.qtd}x ${SABOR_NOME_AUTO[s]}`).join("\n");
+    return l;
+  }).join("\n\n");
+  const n=lojaNow(); const d=new Date(Date.now()-4*3600*1000);
+  const data=`${String(d.getUTCDate()).padStart(2,"0")}/${String(d.getUTCMonth()+1).padStart(2,"0")}/${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2,"0")}:${String(d.getUTCMinutes()).padStart(2,"0")}`;
+  const endereco=[dados.rua,dados.numero].filter(Boolean).join(", ")+(dados.bairro&&dados.bairro!=="Não informado"?` — ${dados.bairro}`:"");
+  const pag=dados.pagamento==="pix"?`Pix: ${PIX_LOJA}`:`Dinheiro${dados.troco_para?`\nTroco para: ${brl(Number(dados.troco_para))}`:""}`;
+  return `🛒 *NOVO PEDIDO — DELÍCIA COXI'S*\nPedido nº: *#${numero}*\nData/Hora: ${data}\n\n*ITENS DO PEDIDO*\n${linhas}\n\nSubtotal: ${brl(total)}\n\nTaxa de entrega: a confirmar pela loja\n\n\n*CLIENTE*\nNome: ${String(dados.nome).toUpperCase()}\n\n*ENDEREÇO*\n${endereco}${dados.referencia?`\nReferência: ${dados.referencia}`:""}\n\n*PAGAMENTO*\n${pag}`;
+}
+function textoCozinha(numero:number,dados:any):string{
+  const separar:Record<string,number>={}; const bebidas:Record<string,number>={};
+  const somar=(m:Record<string,number>,c:string,q:number)=>{m[c]=(m[c]??0)+q;};
+  for(const i of dados.itens){
+    if(COMBO_INFO[i.codigo]){
+      for(const [s,q] of Object.entries(i.sabores??{}))somar(separar,s,Number(q)*i.qtd);
+      if(i.codigo!=="especial")somar(bebidas,Number(String(i.codigo).slice(5))<=5?"pepsi1l":"bare1l",i.qtd);
+    }else if(["pepsi1l","bare1l","cocalata"].includes(i.codigo))somar(bebidas,i.codigo,i.qtd);
+    else somar(separar,i.codigo,i.qtd);
+  }
+  const totalSalg=Object.values(separar).reduce((a,b)=>a+b,0);
+  let t=`🍟 *DELÍCIA COXI'S — PEDIDO PARA A COZINHA*\n*PEDIDO #${numero}*`;
+  const beb=Object.entries(bebidas);
+  if(beb.length)t+="\n"+beb.map(([c,q])=>`${q}x ${SABOR_NOME_AUTO[c]}`).join("\n");
+  t+=`\n\n*SEPARAR:*\n`+Object.entries(separar).map(([c,q])=>`${q}x ${SABOR_NOME_AUTO[c]}`).join("\n\n");
+  if(beb.length)t+=`\n\n*BEBIDAS*\n`+beb.map(([c,q])=>`${q}x ${SABOR_NOME_AUTO[c]}`).join("\n\n");
+  t+=`\n\n*Total: ${totalSalg} salgados*`;
+  return t;
+}
+async function pedidoExistenteHoje(phone:string,dados:any,total:number):Promise<number|null>{
+  if(!supabase)return null;
+  const shifted=new Date(Date.now()-4*3600*1000);
+  const inicio=new Date(Date.UTC(shifted.getUTCFullYear(),shifted.getUTCMonth(),shifted.getUTCDate(),4,0,0)).toISOString();
+  const {data}=await supabase.from("pedidos").select("id,numero,total")
+    .ilike("telefone",`%${phone.slice(-8)}`).gte("created_at",inicio)
+    .neq("status","cancelado").order("created_at",{ascending:false}).limit(10);
+  const assinatura=(lista:any[])=>lista.map((i:any)=>`${i.codigo}:${i.qtd}`).sort().join("|");
+  const alvo=assinatura(dados.itens);
+  for(const p of data??[]){
+    if(Math.abs(Number(p.total)-total)>0.01)continue;
+    const {data:itens}=await supabase.from("pedido_itens").select("nome,quantidade").eq("pedido_id",p.id);
+    if(!itens?.length)continue;
+    const lista=itens.map((i:any)=>{
+      const x=semAcento(i.nome); const combo=x.match(/combo\s*0?(\d{1,2})/);
+      const codigo=combo?`combo${combo[1].padStart(2,"0")}`:/especial|3 salgados/.test(x)?"especial":codigoSaborTexto(i.nome);
+      return {codigo:codigo??x,qtd:Number(i.quantidade)};
+    });
+    if(assinatura(lista)===alvo)return Number(p.numero);
+  }
+  return null;
+}
+async function montarAutomatico(phone:string,dados:any):Promise<boolean>{
+  const total=totalPedidoAuto(dados);
+  let numero=await pedidoExistenteHoje(phone,dados,total);
+  if(!numero){
+    const criado=await criarPedidoChat(phone,dados);
+    numero=criado.numero;
+  }
+  // Uma notificacao por pedido: marcador unico no banco.
+  const {error:marcaErro}=await supabase.from("whatsapp_eventos").insert({
+    message_id:`montagem-auto-${numero}`,telefone:phone,tipo_mensagem:"sistema",
+    texto:`Pedido #${numero} montagem automatica`,erro:"montagem_automatica",
+    payload:{intencao:"pedido",canal:"delivery",numero},
+  });
+  if(marcaErro?.code==="23505")return true;
+  const completo=textoPedidoCompleto(numero,dados,total);
+  await sendWhatsAppText(COZINHA_NUMBER,textoCozinha(numero,dados));
+  await sendWhatsAppText(OWNER_NUMBER,completo);
+  await sendWhatsAppText(phone,completo);
+  return true;
 }
 
 // Pedido do CATALOGO do WhatsApp (mensagem tipo "order", dono
@@ -3208,10 +3436,44 @@ Deno.serve(async (req) => {
           continue;
         }
       }
-      // IA pausada pelo dono: nao responde cliente (ele assumiu).
-      // Comandos do dono ja foram tratados acima e continuam valendo.
+      // IA pausada pelo dono: conversa desligada, mas montagem
+      // automatica de pedido fechado ligada no horario de pedido.
       if (phone !== OWNER_NUMBER && !await iaAtiva()) {
-        await skip("ia_pausada");
+        let montou=false;
+        if (horarioPedidoAuto() && !LANCHONETE_NUMEROS.has(phone)) {
+          try {
+            if (type === "image" && mediaId) {
+              if (await processarComprovantePix(phone, mediaId)) {
+                await markRead(messageId);
+                await sendWhatsAppText(phone, "Recebi o comprovante, obrigado! Pagamento registrado ✅");
+                montou=true;
+              }
+            } else if (type === "text") {
+              let dados=parsePedidoEstruturado(text);
+              if (!dados) {
+                const { data: recentes } = await supabase.from("whatsapp_eventos")
+                  .select("texto,recebido_em").eq("telefone",phone)
+                  .eq("tipo_mensagem","text")
+                  .gte("recebido_em",new Date(Date.now()-2*3600*1000).toISOString())
+                  .order("recebido_em",{ascending:false}).limit(12);
+                const textos=(recentes??[]).map((r:any)=>String(r.texto??"")).filter(Boolean).reverse();
+                dados=parsePedidoChatFechado(textos,nomeCliente);
+              }
+              if (dados) montou=await montarAutomatico(phone,dados);
+            }
+          } catch (e) {
+            console.error("Montagem automatica falhou:",e);
+            await alertOwner(`⚠️ Delícia Coxi's — pedido fechado de ${nomeCliente || "cliente"} (${phone}) não montou sozinho: ${e instanceof Error ? e.message : String(e)}. Olha a conversa e monta pra ele.`);
+            montou=true;
+          }
+        }
+        if (montou) {
+          await supabase.from("whatsapp_eventos")
+            .update({processado_em:new Date().toISOString(),erro:"montagem_automatica"})
+            .eq("message_id",messageId);
+        } else {
+          await skip("ia_pausada");
+        }
         continue;
       }
       // Comprovante Pix (delivery ou lanchonete): baixa automatica.
