@@ -935,6 +935,19 @@ async function comandoDonoHoje(): Promise<"fechada" | "aberta" | "expirado" | nu
   return ultimo.erro === "dono_fechou" ? "fechada" : "aberta";
 }
 
+async function donoFechouHojeAtual(): Promise<boolean> {
+  if (!supabase) return false;
+  const comando = await comandoDonoHoje();
+  if (comando === "fechada") return true;
+  if (comando === "aberta" || comando === "expirado") return false;
+  const { data: cfg } = await supabase
+    .from("configuracoes")
+    .select("loja_aberta,loja_abertura_manual")
+    .eq("id", 1)
+    .maybeSingle();
+  return cfg?.loja_aberta === false && !cfg?.loja_abertura_manual;
+}
+
 // Pausar/assumir atendimento (Prompt Mestre 2026-12-12): ia_ativa=false
 // silencia a atendente pros clientes; comandos do dono continuam.
 // Coluna ainda nao criada/erro de leitura = ativa (nao quebra o atendimento).
@@ -965,7 +978,7 @@ function comandoDono(text: string): "fechar" | "abrir" | null {
   const t = text.toLowerCase().normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "").trim();
   if (
-    /nao vamos abrir|hoje (ta |esta )?fechad|fecha(r)? a loja|loja fechada/.test(t)
+    /nao (vamos|iremos) (abrir|funcionar)|hoje nao (vamos|iremos) funcionar|hoje (ta |esta )?fechad|fecha(r)? a loja|loja fechada/.test(t)
   ) return "fechar";
   if (/vamos abrir|abre(r)? a loja|loja aberta|pode abrir/.test(t)) {
     return "abrir";
@@ -3438,7 +3451,41 @@ Deno.serve(async (req) => {
       }
       // IA pausada pelo dono: conversa desligada, mas montagem
       // automatica de pedido fechado ligada no horario de pedido.
+      // Excecao de 2026-12-15: se o dono fechou HOJE, avisa o cliente
+      // delivery uma vez no dia, sem religar a atendente IA e sem
+      // montar pedido. Lanchonete e contato pessoal seguem sem aviso.
       if (phone !== OWNER_NUMBER && !await iaAtiva()) {
+        if (
+          !LANCHONETE_NUMEROS.has(phone) && type !== "image" &&
+          await donoFechouHojeAtual()
+        ) {
+          if (await avisouFechadaHoje(phone)) {
+            await skip("fechada_ja_avisou");
+            continue;
+          }
+          const contextoFechada = await lojaContexto(phone, primeiroNome);
+          const aviso = contextoFechada.estado.aviso;
+          await markRead(messageId);
+          await enviarAvisoFechada(
+            phone,
+            aviso,
+            contextoFechada.estado.tipo,
+          );
+          await supabase.from("whatsapp_eventos")
+            .update({
+              processado_em: new Date().toISOString(),
+              erro: null,
+              payload: {
+                message: m,
+                contacts: item.contacts,
+                reply: aviso,
+                intencao: "loja_fechada_hoje",
+                canal: "delivery",
+              },
+            })
+            .eq("message_id", messageId);
+          continue;
+        }
         let montou=false;
         if (horarioPedidoAuto() && !LANCHONETE_NUMEROS.has(phone)) {
           try {
