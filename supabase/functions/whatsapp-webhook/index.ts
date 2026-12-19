@@ -221,15 +221,9 @@ async function sendWhatsAppSticker(to: string, link: string) {
     sticker: { link },
   });
 }
-async function enviarAvisoFechada(to: string, aviso: string, tipo: string) {
+async function enviarAvisoFechada(to: string, aviso: string, _tipo: string) {
+  // Somente o texto aprovado pelo dono, sem figurinha junto.
   await sendWhatsAppText(to, aviso);
-  if (tipo === "fim_de_semana") {
-    try {
-      await sendWhatsAppSticker(to, FIGURINHA_ROBOZINHO);
-    } catch (_) {
-      // Figurinha e enfeite: nunca trava o aviso.
-    }
-  }
 }
 
 async function markRead(messageId: string) {
@@ -820,7 +814,7 @@ export function estadoHorarioLoja(
       aberta: false,
       tipo: "fim_de_semana",
       aviso:
-        `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO ESTAMOS FUNCIONANDO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática`,
+        `🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 ${ola} Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!`,
     };
   }
   if (donoFechouHoje || !func.dias.includes(agora.diaSemana)) {
@@ -945,6 +939,32 @@ async function donoFechouHojeAtual(): Promise<boolean> {
     .select("loja_aberta,loja_abertura_manual")
     .eq("id", 1)
     .maybeSingle();
+  return cfg?.loja_aberta === false && !cfg?.loja_abertura_manual;
+}
+
+// Aviso de loja fechada SEM religar a atendente IA (dono 2026-12-19):
+// sabado/domingo avisa 1x/dia somente quem mandar mensagem no WhatsApp,
+// com o texto aprovado; idem no dia em que o dono fechou. Abertura
+// manual de hoje (comando do dono ou botao Abrir no aplicativo hoje)
+// cancela o aviso. Nada e enviado pra quem nao escreveu.
+async function deveAvisarFechada(): Promise<boolean> {
+  const { diaSemana } = lojaNow();
+  const fimDeSemana = diaSemana === 0 || diaSemana === 6;
+  if (!supabase) return fimDeSemana;
+  const comando = await comandoDonoHoje();
+  if (comando === "aberta") return false;
+  if (comando === "fechada") return true;
+  const { data: cfg } = await supabase
+    .from("configuracoes")
+    .select("loja_aberta,loja_abertura_manual,updated_at")
+    .eq("id", 1)
+    .maybeSingle();
+  const abriuManualHoje = cfg?.loja_aberta === true &&
+    cfg?.loja_abertura_manual === true && !!cfg?.updated_at &&
+    dataLocalLoja(new Date(cfg.updated_at)) === dataLocalLoja(new Date());
+  if (abriuManualHoje) return false;
+  if (fimDeSemana) return true;
+  if (comando === "expirado") return false;
   return cfg?.loja_aberta === false && !cfg?.loja_abertura_manual;
 }
 
@@ -1089,7 +1109,7 @@ function systemPrompt(contexto: string): string {
     `- O cliente pode pedir de dois jeitos: pelo link ${LINK_PEDIDO} ou direto aqui na conversa com voce. Se ele quiser pedir aqui, monte o pedido com ele (regras abaixo).`,
     "- Taxa de entrega depende do endereco e quem confirma e o dono. NUNCA prometa valor fixo de taxa. O total que voce mostra e so dos itens, sem taxa. AVISE o cliente: dependendo do endereco tem taxa de entrega, cobrada depois que o dono confirmar, mesmo que ele ja tenha feito o pagamento dos itens.",
     "- Pagamento: Pix (chave adevaldomarques90@gmail.com, titular ADEVALDO MARQUES DA SILVA) ou dinheiro (pergunte se precisa de troco e para quanto).",
-    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO ESTAMOS FUNCIONANDO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\n\n🤖 Mensagem automática\" (depois vai a figurinha do robozinho; sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
+    "- Encomenda de lanchonete: R$ 4,00 por salgado, quem fecha e o dono. Sabado e domingo nao tem delivery (somente encomenda de lanchonete no domingo, quem fecha e o dono): nao aceite pedido de delivery no sabado nem no domingo e nao misture com o cardapio delivery de R$ 6,00. No fim de semana, o aviso ao cliente e somente este texto exato (com o primeiro nome do cliente; sem nome, so 'Ola!'): \"🔴 AVISO IMPORTANTE — DELÍCIA COXI'S 🔴\n\n💛 Olá, [nome]! Tudo bem?\n\n📢 HOJE NÃO TEREMOS ATENDIMENTO!\n\n🗓️ RETORNAMOS NA SEGUNDA-FEIRA!\" (sem figurinha, sem horario e sem oferecer agendar). Nao monte encomenda de lanchonete pelo chat; quem registra e o dono avisando a atendente. Se uma lanchonete pedir encomenda, anote e avise o dono com [ALERTA_DONO].",
     "",
     "Fluxo de atendimento (regra do dono 2026-12-12), nesta ordem, uma pergunta por vez e sem repetir o que ja foi dito/mostrado nesta conversa:",
     "- Passo 1 - saudacao por horario com o primeiro nome do cliente (ex.: 'Boa tarde, Maria!'; sem nome, so 'Boa tarde!'). Passo 2 - em seguida, 'Confira nosso cardapio:' com o cardapio do fluxo abaixo (salgados, combos e precos, salgado e combo um por linha com linha em branco entre eles, e o link). Passo 3 - logo depois, pergunte: 'Quais salgados voce vai querer, ou vai ser combo? Se for combo, me fala qual combo e quais salgados vao nele'. Se o cliente ja comecou escolhendo item/combo, ou se saudacao/cardapio ja foram nesta conversa, nao repita: siga do passo em que ele esta.",
@@ -3451,13 +3471,14 @@ Deno.serve(async (req) => {
       }
       // IA pausada pelo dono: conversa desligada, mas montagem
       // automatica de pedido fechado ligada no horario de pedido.
-      // Excecao de 2026-12-15: se o dono fechou HOJE, avisa o cliente
-      // delivery uma vez no dia, sem religar a atendente IA e sem
-      // montar pedido. Lanchonete e contato pessoal seguem sem aviso.
+      // Excecao (2026-12-15/19): sabado/domingo ou dia que o dono
+      // fechou, avisa 1x/dia somente o cliente delivery que mandar
+      // mensagem, sem religar a atendente IA e sem montar pedido.
+      // Lanchonete e contato pessoal seguem sem aviso.
       if (phone !== OWNER_NUMBER && !await iaAtiva()) {
         if (
-          !LANCHONETE_NUMEROS.has(phone) && type !== "image" &&
-          await donoFechouHojeAtual()
+          !LANCHONETE_NUMEROS.has(phone) &&
+          await deveAvisarFechada()
         ) {
           if (await avisouFechadaHoje(phone)) {
             await skip("fechada_ja_avisou");
