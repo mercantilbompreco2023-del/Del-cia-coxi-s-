@@ -1407,6 +1407,17 @@ async function criarPedidoChat(
           `sabores do ${codigo} somam ${somaSabores}, precisava ${combo.salgados}`,
         );
       }
+      // Bebida do combo entra na necessidade previa: combo01-05 Pepsi 1L,
+      // combo06-11 Bare 1L, 1 por combo. Disponibilidade e estoque dela
+      // sao conferidos abaixo, antes de chamar a RPC.
+      const bebidaCodigo = Number(codigo.slice(5)) <= 5 ? "pepsi1l" : "bare1l";
+      const bebida = saborProduto(bebidaCodigo);
+      if (!bebida) {
+        throw new Error(
+          `bebida do ${codigo} nao encontrada (${bebidaCodigo === "pepsi1l" ? "Pepsi 1L" : "Bare 1L"})`,
+        );
+      }
+      somarNecessidade(bebida, qtd);
       itensRpc.push({ produto_id: produto.id, quantidade: qtd, componentes });
       total += combo.preco * qtd;
       totalSalgados += combo.preco * qtd;

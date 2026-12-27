@@ -334,6 +334,80 @@ function normalizarSabores(
   return [];
 }
 
+// Bebida de cada combo oficial: 01-05 Pepsi 1L, 06-11 Baré 1L.
+export function bebidaDoCombo(codigo: string): string | null {
+  const m = /^combo(\d{2})$/.exec(codigo);
+  if (!m || !COMBO_INFO[codigo]) return null;
+  return Number(m[1]) <= 5 ? "pepsi1l" : "bare1l";
+}
+
+// Necessidade acumulada de estoque do carrinho inteiro: avulsos e bebida
+// avulsa pela qtd; sabores do combo multiplicados pela qtd de combos
+// (sabores vêm POR UNIDADE de combo — contrato da ação/carrinho: a soma
+// dos sabores é a quantidade de salgados de UM combo); bebida do combo
+// 1 por combo. Se os sabores vierem somando o total (salgados x qtd),
+// não multiplica de novo.
+export function necessidadeEstoque(
+  produtos: Produto[],
+  itens: ItemCarrinho[],
+): Map<string, { nome: string; necessario: number; produto: Produto }> {
+  const necessidade = new Map<
+    string,
+    { nome: string; necessario: number; produto: Produto }
+  >();
+  const somar = (codigo: string, qtd: number) => {
+    if (qtd <= 0) return;
+    const produto = produtoDoCodigo(produtos, codigo);
+    if (!produto) return;
+    const atual = necessidade.get(codigo) ??
+      { nome: NOME_CODIGO[codigo] ?? produto.nome, necessario: 0, produto };
+    atual.necessario += qtd;
+    necessidade.set(codigo, atual);
+  };
+  for (const it of itens) {
+    const codigo = String(it.codigo ?? "").toLowerCase();
+    const qtd = Math.max(0, Number(it.qtd) || 0);
+    if (qtd <= 0) continue;
+    const combo = COMBO_INFO[codigo];
+    if (combo) {
+      const sabores = normalizarSabores(it.sabores);
+      const soma = sabores.reduce((s, x) => s + x.qtd, 0);
+      const porUnidade = !(qtd > 1 && soma === combo.salgados * qtd);
+      for (const s of sabores) {
+        if (SABORES.includes(s.codigo)) {
+          somar(s.codigo, porUnidade ? s.qtd * qtd : s.qtd);
+        }
+      }
+      const bebida = bebidaDoCombo(codigo);
+      if (bebida) somar(bebida, qtd);
+    } else if (CODIGO_NOME[codigo]) {
+      somar(codigo, qtd);
+    }
+  }
+  return necessidade;
+}
+
+// Primeiro item cuja necessidade acumulada passa do estoque controlado,
+// ou null se cabe tudo. Produto que não controla estoque não bloqueia.
+export function faltaEstoque(
+  produtos: Produto[],
+  itens: ItemCarrinho[],
+): { nome: string; necessario: number; estoque: number } | null {
+  for (const n of necessidadeEstoque(produtos, itens).values()) {
+    if (
+      n.produto.controla_estoque &&
+      Number(n.produto.estoque ?? 0) < n.necessario
+    ) {
+      return {
+        nome: n.nome,
+        necessario: n.necessario,
+        estoque: Number(n.produto.estoque ?? 0),
+      };
+    }
+  }
+  return null;
+}
+
 // Valida as ações da IA contra catálogo/horário/regras. Ação inválida é
 // descartada e o motivo volta em `avisos` (curto, pra juntar na resposta).
 export function validarAcoes(
@@ -365,6 +439,11 @@ export function validarAcoes(
         avisos.push(
           "Pedido mínimo: 4 salgados ou combo. Quer completar?",
         );
+      } else if (faltaEstoque(produtos, projetado)) {
+        const falta = faltaEstoque(produtos, projetado)!;
+        avisos.push(
+          `Só tenho ${falta.estoque} de ${falta.nome} agora e o pedido precisa de ${falta.necessario}. Quer ajustar?`,
+        );
       } else {
         acoes.push({ tipo });
       }
@@ -385,12 +464,19 @@ export function validarAcoes(
       avisos.push(`${nome} não está disponível agora.`);
       continue;
     }
-    // Estoque controlado: não passar do estoque (sabores do combo contam).
-    const sabores = normalizarSabores((bruta as any)?.sabores);
+    // Sabores vêm POR UNIDADE de combo (soma = salgados de um combo).
+    // Se vierem somando o total (salgados x qtd, qtd>1) e dividirem
+    // certinho, normaliza pra por unidade em vez de rejeitar.
+    let sabores = normalizarSabores((bruta as any)?.sabores);
     const combo = COMBO_INFO[codigo];
     if (combo) {
       const soma = sabores.reduce((s, x) => s + x.qtd, 0);
-      if (soma !== combo.salgados) {
+      if (
+        qtd > 1 && soma === combo.salgados * qtd &&
+        sabores.every((s) => s.qtd % qtd === 0)
+      ) {
+        sabores = sabores.map((s) => ({ codigo: s.codigo, qtd: s.qtd / qtd }));
+      } else if (soma !== combo.salgados) {
         avisos.push(
           `Pro ${nome} preciso dos ${combo.salgados} sabores. Quais você quer?`,
         );
@@ -404,6 +490,11 @@ export function validarAcoes(
           break;
         }
       }
+      const bebida = bebidaDoCombo(codigo);
+      if (!saborRuim && bebida &&
+        !disponivel(produtoDoCodigo(produtos, bebida))) {
+        saborRuim = NOME_CODIGO[bebida] ?? bebida;
+      }
       if (saborRuim) {
         avisos.push(`${saborRuim} não está disponível agora.`);
         continue;
@@ -413,6 +504,19 @@ export function validarAcoes(
       !atendeMinimoCarrinho(projetado)) {
       avisos.push(
         "Refrigerante libera com 4 salgados no pedido ou com combo. Quer escolher os salgados primeiro?",
+      );
+      continue;
+    }
+    // Estoque acumulado do carrinho projetado inteiro (avulsos, sabores
+    // de combo x qtd, bebida avulsa e bebida do combo): não passar do
+    // estoque de nenhum produto que controla estoque.
+    const falta = faltaEstoque(produtos, [
+      ...projetado,
+      { codigo, qtd, sabores },
+    ]);
+    if (falta) {
+      avisos.push(
+        `Só tenho ${falta.estoque} de ${falta.nome} agora e o pedido precisa de ${falta.necessario}. Quer ajustar?`,
       );
       continue;
     }
